@@ -3,7 +3,7 @@ import { Plus } from '@lucide/vue'
 
 definePageMeta({ layout: 'admin', middleware: ['cms-auth', 'cms-admin'] })
 
-type Step = { kind: 'email' | 'webhook'; status: 'success' | 'error' | 'skipped'; detail: string; ms: number }
+type Step = { kind: 'email' | 'webhook' | 'sms'; status: 'success' | 'error' | 'skipped'; detail: string; ms: number }
 type Run = { id: string; workflowId: string; workflowName: string; event: string; summary: string; status: Step['status']; test: boolean; steps: Step[]; startedAt: string; durationMs: number }
 type Workflow = { id: string; name: string; enabled: boolean; trigger: { event: string; types: string[] }; actions: { kind: string }[]; lastRun: Run | null }
 type Data = { workflows: Workflow[]; events: { name: string; label: string; targets: { key: string; label: string }[] }[]; emailConfigured: boolean; emailModule: { id: string; label: string } | null }
@@ -24,7 +24,7 @@ const statusMeta = {
   error: { label: 'Échec', cls: 'badge-error' },
   skipped: { label: 'Non exécuté', cls: 'badge-warning' },
 }
-const actionLabel = { email: 'E-mail', webhook: 'Appel d\'un service' } as Record<string, string>
+const actionLabel = { email: 'E-mail', webhook: 'Appel d\'un service', sms: 'SMS' } as Record<string, string>
 const eventLabel = (name: string) => data.value.events.find(e => e.name === name)?.label ?? name
 const typesLabel = (w: Workflow) => {
   const targets = data.value.events.find(e => e.name === w.trigger.event)?.targets ?? []

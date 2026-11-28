@@ -456,6 +456,27 @@ Les clés saisies dans le back-office sont chiffrées avec `NUXT_AUTH_SECRET` : 
 Zapier, Make…), elle est donc chiffrée dans la base et dans les sauvegardes. Un webhook ne peut pas viser le serveur
 lui-même ni un réseau privé.
 
+### Envoi de SMS (facultatif)
+
+Le site sait aussi envoyer des SMS, par Brevo : le rappel d'un rendez-vous, ou l'action « Envoyer un SMS » d'un
+workflow (être prévenu sur son téléphone d'une demande de devis, par exemple). Dans le back-office, **Modules →
+Brevo** : remplir « Expéditeur des SMS », le nom que le téléphone affiche à la place d'un numéro (onze lettres ou
+chiffres au plus, sans espace ni accent : « CabDurand »). Tant que ce réglage est vide, aucun SMS ne part.
+
+- **Les SMS se paient à l'unité**, en crédits achetés dans Brevo (« SMS transactionnels »). « Vérifier la connexion »
+  dit combien il en reste. Un texte de plus de 160 caractères compte pour plusieurs SMS ; le site le coupe au-delà de trois.
+- **Le texte est ramené à l'alphabet des SMS** : « é », « è », « à » et « ù » restent, les autres accents et les
+  guillemets typographiques sont remplacés (« ê » devient « e »), les émoticônes retirées. Sans cela, un seul
+  caractère rare ferait tomber la limite d'un SMS à 70 caractères.
+- **Les numéros s'écrivent comme on les écrit** (« 06 12 34 56 78 ») : le site ajoute l'indicatif du pays, 33 par
+  défaut. Un numéro illisible ou un fixe français ne reçoit rien, et ce n'est pas compté comme un échec.
+- **Les SMS ne partent que vers les pays réglés** (« Indicatifs des pays desservis par SMS » : la France
+  métropolitaine sans réglage ; « 33, 32, 41 » pour y ajouter la Belgique et la Suisse, « 33, 262, 590, 596 » pour
+  La Réunion et les Antilles). Un numéro vient souvent d'un visiteur, par un formulaire ou une réservation : sans
+  cette règle, n'importe qui pourrait faire envoyer, aux frais du site, des SMS vers des numéros surtaxés lointains.
+- Les SMS ne partent que par Brevo : un site qui envoie ses e-mails par Resend peut activer Brevo en plus, pour les
+  SMS seulement (la clé d'API et l'expéditeur des SMS suffisent).
+
 ## Modules
 
 Un module ajoute une fonction au site. L'écran **Modules** du back-office (administrateurs) les montre tous, rangés
@@ -491,16 +512,16 @@ export default defineCms({
 
 | Module | Ce qu'il apporte |
 | --- | --- |
-| `brevo()` | L'envoi des e-mails. Réglages : clé d'API, expéditeur. |
+| `brevo()` | L'envoi des e-mails, et des SMS si leur expéditeur est réglé (rappel des rendez-vous, action d'un workflow). Réglages : clé d'API, expéditeur, expéditeur des SMS (facultatif), pays desservis par SMS (facultatif). |
 | `resend()` | L'envoi des e-mails par Resend, à la place de Brevo. Réglages : clé d'API, expéditeur (domaine vérifié dans Resend). |
-| `forms({ … })` | Des formulaires pour le site. Chaque message est validé par le serveur, enregistré, visible dans « Messages reçus » (administrateurs et éditeurs) et peut déclencher un workflow. |
+| `forms({ … })` | Des formulaires pour le site, avec des pièces jointes si on le veut (photos, PDF, documents). Chaque message est validé par le serveur, enregistré, visible dans « Messages reçus » (administrateurs et éditeurs) et peut déclencher un workflow. |
 | `stripe({ … })` | Le paiement en ligne d'un produit à prix fixe ou d'un abonnement, sur la page de paiement de Stripe ; codes promo, factures PDF et stock en option. Le prix vient du back-office. Paiements visibles dans « Paiements » (administrateurs et éditeurs). Réglages : clé d'API, secret du webhook. |
 | `analytics()` | La fréquentation du site dans l'écran « Audience » (administrateurs et éditeurs) : visites, pages vues, courbe par jour, pages les plus vues, sites d'origine. Par Cloudflare Web Analytics, sans cookie ni bandeau de consentement. Réglages : jeton de la balise, identifiant du site, identifiant du compte, jeton d'API en lecture. |
 | `googleAnalytics()` | La même chose par Google Analytics 4. Il dépose des cookies : il ne mesure que les visiteurs qui l'acceptent dans le bandeau du module Consentement, à activer aussi. Réglages : identifiant de mesure, identifiant de la propriété, connexion Google (celle de Google Ads et de Search Console). |
 | `plausible()` | La même chose par Plausible (plausible.io ou votre propre instance), sans cookie. Réglages : domaine du site, clé « Stats API », adresse de l'instance (facultative). `analytics({ provider: 'plausible' })` revient au même. |
 | `turnstile()` | Un anti-robots pour les formulaires du site (Cloudflare Turnstile), le plus souvent invisible pour les visiteurs. Réglages : clé du site, clé secrète. Côté page : `<CmsTurnstile />`. |
 | `newsletter()` | L'inscription à la lettre d'information, confirmée par e-mail. Inscrits visibles dans « Lettre d'information » (administrateurs et éditeurs), exportables, et reportés dans une liste Brevo ou une audience Resend. Réglage : la liste (facultative). Demande `brevo()` ou `resend()` réglé. Côté page : `useCmsNewsletter()`. |
-| `appointments()` | La prise de rendez-vous en ligne : prestations, créneaux libres, confirmation et rappel par e-mail, annulation par le visiteur, acompte par Stripe en option. Réglages et agenda dans « Rendez-vous » (administrateurs et éditeurs). Côté page : `useCmsAppointments()`. |
+| `appointments()` | La prise de rendez-vous en ligne : prestations, créneaux libres, confirmation et rappel par e-mail (et par SMS en option), annulation par le visiteur, acompte par Stripe en option. Les moments occupés d'un agenda externe (Google Agenda, Outlook, Apple) ne sont plus proposés. Réglages et agenda dans « Rendez-vous » (administrateurs et éditeurs) ; adresse de l'agenda externe dans les réglages du module. Côté page : `useCmsAppointments()`. |
 | `googleBusiness()` | La note, les avis et les horaires de l'établissement sur Google Maps, à afficher avec `<CmsGoogleReviews />`. Réglages : identifiant de l'établissement, clé d'API Google Maps. |
 | `assistant()` | Trois aides à la rédaction par l'API de Claude : texte alternatif d'une image, description d'une page, traduction d'un contenu. Toujours relues avant d'être enregistrées. Réglages : clé d'API Anthropic, modèle (facultatif). |
 | `monitoring()` | Le suivi des erreurs (serveur et navigateur) et la surveillance du site toutes les cinq minutes, avec un e-mail quand il ne répond plus. Écran « Surveillance » (administrateurs). Réglages : destinataires, adresse surveillée, service extérieur, Sentry (tous facultatifs). |
@@ -527,13 +548,66 @@ const form = useCmsForm('contact')   // les champs sont proposés par l'éditeur
 </template>
 ```
 
-Types de champ acceptés : `text`, `textarea`, `number`, `boolean`, `select`, `date`. Un même visiteur ne peut pas
-envoyer plus de cinq messages en dix minutes. Les messages sont conservés 365 jours (réglable :
-`forms({ … }, { retentionDays: 90 })`).
+Types de champ acceptés : `text`, `textarea`, `number`, `boolean`, `select`, `date`, `file` (une pièce jointe, voir
+ci-dessous). Un même visiteur ne peut pas envoyer plus de cinq messages en dix minutes. Les messages sont conservés
+365 jours (réglable : `forms({ … }, { retentionDays: 90 })`).
 
 Pour être prévenu par e-mail à chaque message : dans le back-office, **Workflows → Créer un workflow**, déclencheur
 « Un formulaire du site est envoyé », action « Envoyer un e-mail » avec `{{ form.summary }}` dans le message et
-`{{ fields.email }}` dans « Répondre à ».
+`{{ fields.email }}` dans « Répondre à ». Pour l'être par SMS : action « Envoyer un SMS » (voir « Envoi de SMS »).
+
+#### Pièces jointes
+
+Un champ `f.file()` dans un formulaire laisse le visiteur joindre des fichiers : les photos d'un chantier pour un
+devis, un CV, un plan.
+
+```ts
+forms({
+  quote: {
+    label: 'Demande de devis',
+    fields: {
+      name: f.text({ label: 'Nom', required: true }),
+      email: f.text({ label: 'E-mail', required: true, format: 'email' }),
+      photos: f.file({ label: 'Photos', multiple: true, max: 3, accept: ['image/*'], maxSize: 2 }),
+      plan: f.file({ label: 'Plan (PDF)', accept: ['application/pdf'] }),
+    },
+  },
+})
+```
+
+```vue
+<script setup lang="ts">
+const form = useCmsForm('quote')
+</script>
+
+<template>
+  <form @submit.prevent="form.submit()">
+    <!-- Un champ de fichier ne se lie pas par v-model : `attach` range les fichiers choisis dans le formulaire. -->
+    <input type="file" multiple accept="image/*" @change="form.attach('photos', $event)">
+    <p v-if="form.errors.value.photos">{{ form.errors.value.photos }}</p>
+    <input type="file" accept="application/pdf" @change="form.attach('plan', $event)">
+    <p v-if="form.errors.value.plan">{{ form.errors.value.plan }}</p>
+    <!-- … les autres champs, le bouton … -->
+  </form>
+</template>
+```
+
+- **Options** : `multiple` (plusieurs fichiers, cinq au plus sans `max`, dix au maximum), `min` et `max`, `maxSize`
+  (poids d'un fichier en mégaoctets : 5 par défaut, 10 au plus), `accept` (les types permis), `required`. Un envoi
+  entier ne dépasse pas 30 Mo.
+- **Types acceptés** : sans `accept`, des photos (JPEG, PNG, WebP, HEIC) et des PDF. On peut y ajouter GIF et AVIF
+  (`'image/*'` désigne toutes les images), les documents Word, Excel et OpenDocument, le texte et le CSV, en donnant
+  leur type (`'application/vnd.openxmlformats-officedocument.wordprocessingml.document'`, `'text/csv'`…). Le type est
+  lu dans le fichier lui-même : un programme renommé en `.pdf` est refusé. Ni page HTML, ni SVG, ni archive.
+- **Où vont les fichiers** : dans le stockage du site, sous un dossier (`_formulaires/`) que l'adresse `/media` ne
+  sert jamais. Ils ne se téléchargent que depuis « Messages reçus », par un administrateur ou un éditeur. Un fichier
+  vient d'un inconnu : le back-office le propose en téléchargement et ne l'affiche pas.
+- **Rien n'est enregistré tant que tout le message n'est pas valable** : les fichiers partent avec le formulaire, en
+  un seul envoi, et un envoi refusé (champ à corriger, type non permis, anti-robots) ne laisse rien dans le stockage.
+- **Conservation** : les fichiers suivent leur message. Supprimé, ou arrivé au bout de sa durée de conservation, il
+  les emporte. Comme les fichiers de la médiathèque, ils ne figurent pas dans les sauvegardes (qui portent la base).
+- **Workflows** : `{{ form.summary }}` et `{{ fields.photos }}` donnent le nom et le poids des fichiers ; le lien
+  `{{ form.adminUrl }}` mène au message, où ils se téléchargent. Les fichiers ne sont pas joints aux e-mails.
 
 ### Lettre d'information
 
@@ -585,8 +659,8 @@ lien pour ajouter le rendez-vous à son agenda ou l'annuler. Il n'a pas de compt
 
 Tout se règle dans l'écran **Rendez-vous**, onglet « Réglages » (administrateur) : les prestations et leur durée, les
 horaires de la semaine, l'écart entre deux créneaux, le battement après un rendez-vous, les délais (réserver au moins
-tant d'heures à l'avance, jusqu'à tant de jours, annuler en ligne jusqu'à tant d'heures avant), le rappel par e-mail,
-les fermetures (congés, jours fériés) et le lieu. Les heures sont celles du site (`site.timeZone`, Paris par défaut).
+tant d'heures à l'avance, jusqu'à tant de jours, annuler en ligne jusqu'à tant d'heures avant), le rappel par e-mail
+(et par SMS), les fermetures (congés, jours fériés) et le lieu. Les heures sont celles du site (`site.timeZone`, Paris par défaut).
 
 ```vue
 <script setup lang="ts">
@@ -625,12 +699,32 @@ const booking = useCmsAppointments()
   et coordonnées : elle ne se partage pas. Si elle a été donnée à quelqu'un qui ne doit plus voir les rendez-vous,
   « Renouveler l'adresse » (au même endroit, administrateurs) la remplace : l'ancienne cesse aussitôt de répondre, et
   les agendas abonnés sont à réabonner à la nouvelle.
+- **Tenir compte de son agenda.** Pour ne pas recevoir un rendez-vous pendant une réunion ou un rendez-vous
+  personnel : **Modules → Prise de rendez-vous**, « Agenda externe (adresse iCal) ». Les moments occupés de cet agenda
+  ne sont alors plus proposés aux visiteurs. L'adresse à coller : dans Google Agenda, paramètres de l'agenda →
+  « Adresse secrète au format iCal » ; dans Outlook, Paramètres → Calendrier → Calendriers partagés → « Publier un
+  calendrier », lien ICS ; chez Apple, partager l'agenda en « Calendrier public » (une adresse `webcal://` convient).
+  Un second agenda peut être ajouté (personnel et professionnel). À savoir :
+  - seuls les horaires sont lus, jamais les titres ni les participants ; l'adresse est enregistrée chiffrée et ne peut
+    plus être relue ;
+  - un événement marqué « disponible » ou annulé n'occupe rien ; une journée entière marquée « occupé » ferme la
+    journée ; les événements répétés sont pris en compte, avec leurs exceptions ;
+  - l'agenda est relu toutes les dix minutes environ, et juste avant chaque réservation : un événement tout juste
+    créé peut mettre quelques minutes à compter (Google lui-même met parfois plus longtemps à mettre à jour l'adresse
+    iCal d'un agenda) ;
+  - si l'agenda ne répond plus, les créneaux tiennent compte de ce qui était connu, et l'écran « Rendez-vous »
+    (onglet « Réglages ») le signale, avec la raison ; « Relire maintenant » force une lecture ;
+  - le professionnel qui saisit lui-même un rendez-vous dans le back-office n'est pas retenu par cet agenda : il y
+    note souvent lui-même ce rendez-vous.
+- **Rappel par SMS.** Dans les réglages, « Rappeler aussi par SMS » envoie le rappel, au même moment que l'e-mail,
+  au numéro de portable laissé à la réservation (le téléphone reste facultatif). Il demande l'envoi de SMS réglé
+  (voir « Envoi de SMS ») ; `booking.info.value?.smsReminder` permet à la page de le dire au visiteur.
 - **Acompte.** Avec le module Stripe actif et réglé, une prestation peut demander un acompte : le visiteur est conduit
   à la page de paiement de Stripe, son créneau est gardé une demi-heure, et le rendez-vous n'est confirmé qu'à
   réception du paiement (qui figure dans « Paiements »). Un acompte jamais réglé rend le créneau. Le remboursement
   d'un acompte se fait dans Stripe. Pour un site qui ne vend rien d'autre, déclarer `stripe()` sans collection suffit.
 - **Workflows** : « Un rendez-vous est pris » et « Un rendez-vous est annulé », avec la prestation, la date et les
-  coordonnées, pour prévenir quelqu'un par e-mail ou appeler un autre outil.
+  coordonnées, pour prévenir quelqu'un par e-mail ou par SMS, ou appeler un autre outil.
 - **Données personnelles** : un rendez-vous terminé est effacé au bout de treize mois ; on peut en effacer un à la
   main (demande d'effacement).
 

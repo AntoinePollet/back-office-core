@@ -16,7 +16,8 @@
  * dans le back-office, écran « Modules », et sont enregistrées chiffrées.
  */
 import { validateValues } from './content'
-import type { AnyField } from './format'
+import { type UploadedFile, attachmentsText, fileFieldConfigErrors, formFilesError } from './form-files'
+import { type AnyField, isVisible } from './format'
 import { type ConsentPurposeOptions, consentOptionsErrors } from './consent'
 
 /**
@@ -109,6 +110,8 @@ export const monitoring = () => ({ id: 'monitoring' as const })
  * Envoi d'e-mails par Brevo : workflows, lien de nouveau mot de passe, notifications des formulaires.
  * La clé d'API et l'expéditeur se règlent dans le back-office (ou, à défaut, par les variables
  * NUXT_BREVO_API_KEY et NUXT_EMAIL_FROM de l'hébergement).
+ * Brevo envoie aussi les SMS du site (rappel des rendez-vous, action « Envoyer un SMS » d'un workflow) dès que
+ * « Expéditeur des SMS » est rempli dans ses réglages : voir `shared/sms.ts`.
  */
 export const brevo = () => ({ id: 'brevo' as const })
 
@@ -154,7 +157,8 @@ export function newsletter(options: NewsletterOptions = {}) {
  * Prise de rendez-vous en ligne (voir `shared/appointments.ts`) : le visiteur choisit une prestation et un créneau
  * libre, reçoit une confirmation par e-mail avec un fichier d'agenda, et peut annuler par le lien reçu. Prestations,
  * horaires et fermetures se règlent dans l'écran « Rendez-vous ». Un acompte peut être demandé si le module Stripe
- * est actif. Côté site : `const booking = useCmsAppointments()`. Peut aussi s'activer depuis le back-office, sans cette ligne.
+ * est actif, le rappel peut partir aussi par SMS, et les moments occupés d'un agenda externe (adresse iCal, dans les
+ * réglages du module) ne sont plus proposés. Côté site : `const booking = useCmsAppointments()`. Peut aussi s'activer depuis le back-office, sans cette ligne.
  */
 export const appointments = () => ({ id: 'appointments' as const })
 
@@ -199,8 +203,8 @@ export { stripe, type InferSellable } from './stripe'
 
 // ───────────────────────── Formulaires ─────────────────────────
 
-/** Types de champ acceptés dans un formulaire du site. */
-export const FORM_FIELD_TYPES = ['text', 'textarea', 'number', 'boolean', 'select', 'date'] as const
+/** Types de champ acceptés dans un formulaire du site. `file` : une pièce jointe envoyée par le visiteur (shared/form-files.ts). */
+export const FORM_FIELD_TYPES = ['text', 'textarea', 'number', 'boolean', 'select', 'date', 'file'] as const
 
 export type FormDefinition = {
   /** Nom du formulaire dans le back-office : « Contact », « Demande de devis ». */
@@ -221,6 +225,7 @@ export const FORM_DEFAULT_RETENTION_DAYS = 365
 /**
  * Formulaires du site (contact, devis…). Chaque message est validé, enregistré, visible dans le back-office
  * (« Messages reçus ») et peut déclencher un workflow, par exemple un e-mail de notification.
+ * Un champ `f.file({ label: 'Photos', multiple: true })` laisse le visiteur joindre des fichiers (shared/form-files.ts).
  * Côté site : `const form = useCmsForm('contact')`.
  */
 export function forms<const F extends Record<string, FormDefinition>>(definitions: F, options: FormsOptions = {}) {
@@ -238,6 +243,7 @@ export function forms<const F extends Record<string, FormDefinition>>(definition
         const values = ((field.options ?? []) as { value: string }[]).map(o => o.value)
         if (!values.length || new Set(values).size !== values.length) fail(`${at} : options vides ou en double`)
       }
+      if (field.type === 'file') for (const error of fileFieldConfigErrors(field)) fail(`${at} : ${error}`)
       if (field.showIf && !def.fields[(field.showIf as { field: string }).field]) fail(`${at}.showIf : champ introuvable`)
     }
   }
@@ -246,9 +252,11 @@ export function forms<const F extends Record<string, FormDefinition>>(definition
   return { id: 'forms' as const, options: { forms: definitions, retentionDays: days ?? FORM_DEFAULT_RETENTION_DAYS } }
 }
 
-/** Valeur d'un champ de formulaire pendant la saisie, d'après son type. */
+/** Valeur d'un champ de formulaire pendant la saisie, d'après son type. Un champ fichier porte les fichiers choisis par le visiteur. */
 type FormValue<F> =
   F extends { type: 'boolean' } ? boolean
+  : F extends { type: 'file'; multiple: true } ? File[]
+  : F extends { type: 'file' } ? File | null
   : F extends { type: 'number' } ? number | null
   : F extends { type: 'select'; multiple: true; options: readonly { value: infer V }[] } ? V[]
   : F extends { type: 'select'; options: readonly { value: infer V }[] } ? V
@@ -276,6 +284,8 @@ export const formDefinitions = (config: WithModules) =>
 export function formatFormValue(field: AnyField, value: unknown): string {
   if (value == null || value === '') return ''
   if (field.type === 'boolean') return value ? 'Oui' : 'Non'
+  // Pièces jointes : leur nom et leur poids. Le fichier lui-même se télécharge depuis « Messages reçus ».
+  if (field.type === 'file') return attachmentsText(value)
   if (field.type === 'select') {
     const options = field.options as { value: string; label: string }[]
     return (Array.isArray(value) ? value : [value]).map(v => options.find(o => o.value === v)?.label ?? String(v)).join(', ')
@@ -288,16 +298,26 @@ export const formSummary = (def: FormDefinition, values: Record<string, unknown>
   Object.entries(def.fields).map(([key, field]) => [field.label, formatFormValue(field, values[key])] as const)
     .filter(([, text]) => text !== '').map(([label, text]) => `${label} : ${text}`).join('\n')
 
+/** Les fichiers reçus avec un message, par champ. */
+export type SubmissionFiles = Record<string, UploadedFile[]>
+
 /**
  * Nettoie ce qu'un visiteur envoie : ne garde que les champs du formulaire, retire les espaces autour des textes,
  * convertit les nombres saisis en texte et applique les longueurs maximales par défaut.
  * Renvoie les valeurs prêtes à valider et les champs à valider (avec leurs limites).
+ * Un champ fichier vaut les fichiers reçus (`files`), jamais ce qui est écrit dans `input` : un visiteur ne peut pas
+ * désigner lui-même un fichier du stockage.
  */
-export function prepareSubmission(def: FormDefinition, input: unknown) {
+export function prepareSubmission(def: FormDefinition, input: unknown, files: SubmissionFiles = {}) {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const values: Record<string, unknown> = {}
   const fields: Record<string, AnyField> = {}
   for (const [key, field] of Object.entries(def.fields)) {
+    if (field.type === 'file') {
+      values[key] = files[key]?.length ? files[key] : null
+      fields[key] = field
+      continue
+    }
     let v = raw[key]
     if (typeof v === 'string') v = v.trim()
     if (field.type === 'number' && typeof v === 'string' && v !== '') v = Number(v.replace(',', '.'))
@@ -311,10 +331,19 @@ export function prepareSubmission(def: FormDefinition, input: unknown) {
 }
 
 /** Nettoie puis valide ce qu'un visiteur envoie. `errors` : { nomDuChamp: message }, vide si tout est bon. */
-export function validateSubmission(def: FormDefinition, input: unknown) {
-  const { values, fields } = prepareSubmission(def, input)
-  const errors = validateValues(fields, values)
+export function validateSubmission(def: FormDefinition, input: unknown, files: SubmissionFiles = {}) {
+  const { values, fields } = prepareSubmission(def, input, files)
+  // Les pièces jointes ont leurs propres règles (nombre, poids, type) : les autres champs sont validés comme ceux d'un contenu.
+  const errors = validateValues(Object.fromEntries(Object.entries(fields).filter(([, field]) => field.type !== 'file')), values)
   for (const [key, field] of Object.entries(fields)) {
+    if (field.type === 'file') {
+      const received = (values[key] ?? []) as UploadedFile[]
+      // Un champ masqué n'est ni exigé ni gardé, comme les autres.
+      if (!isVisible(field, values)) values[key] = null
+      else if (!received.length) { if (field.required) errors[key] = 'Ce champ est obligatoire.' }
+      else { const problem = formFilesError(field, received); if (problem) errors[key] = problem }
+      continue
+    }
     if (errors[key]) continue
     // Une case obligatoire (« J'accepte… ») doit être cochée ; une date doit en être une.
     if (field.type === 'boolean' && field.required && values[key] !== true) errors[key] = 'Cette case doit être cochée.'

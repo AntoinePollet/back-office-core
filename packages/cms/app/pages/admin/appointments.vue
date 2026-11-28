@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarCheck, CalendarPlus, Copy, Download, Plus, Trash2, TriangleAlert, X } from '@lucide/vue'
+import { CalendarCheck, CalendarPlus, Copy, Download, Plus, RefreshCw, Trash2, TriangleAlert, X } from '@lucide/vue'
 import { APPOINTMENT_STATUS_LABELS, type AppointmentSettings, type AppointmentStatus, WEEKDAYS, WEEKDAY_LABELS, formatAppointment, formatDuration } from '../../../shared/appointments'
 
 /**
@@ -18,7 +18,11 @@ type Data = {
   mail: { configured: boolean; module: { id: string; label: string } | null }
   deposit: { available: boolean; currency: string | null }
   feedUrl: string; max: number
+  sms: { configured: boolean; module: { id: string; label: string } | null }
+  calendars: Calendars
 }
+/** Agendas externes : jamais leur adresse ni leurs titres, seulement d'où ils viennent et ce que leur lecture a donné. */
+type Calendars = { checkedAt: number | null; sources: { host: string; ok: boolean; detail: string; events: number; ignored: number; readAt: number | null; busy: number }[] }
 
 const load = () => cmsApi<Data>('/api/cms/appointments')
 const data = ref(await load().catch((e) => { throw createError({ statusCode: e?.statusCode ?? 500, message: cmsErrorMessage(e), fatal: true }) }))
@@ -150,6 +154,21 @@ async function copyFeed() {
   try { await navigator.clipboard.writeText(data.value.feedUrl); toast.success('Adresse copiée') }
   catch { toast.error('Copie impossible : sélectionnez l\'adresse à la main.') }
 }
+// Agendas externes : relire tout de suite, sans attendre la prochaine lecture automatique.
+const rereading = ref(false)
+async function rereadCalendars() {
+  rereading.value = true
+  try {
+    data.value.calendars = await cmsApi<Calendars>('/api/cms/appointments/calendars', { method: 'POST' })
+    const failed = data.value.calendars.sources.filter(s => !s.ok).length
+    if (failed) toast.error(failed > 1 ? `${failed} agendas n'ont pas pu être lus` : 'Un agenda n\'a pas pu être lu')
+    else toast.success('Agendas relus')
+  }
+  catch (e) { toast.error(cmsErrorMessage(e, 'Les agendas n\'ont pas pu être relus.')) }
+  finally { rereading.value = false }
+}
+const readWhen = (at: number | null) => (at ? cmsFormatWhen(new Date(at).toISOString()) : null)
+
 // Renouveler l'adresse de l'agenda : l'ancienne ne répond plus (elle a été donnée à quelqu'un qui ne doit plus la lire).
 const renewing = ref(false)
 async function renewFeed() {
@@ -294,6 +313,21 @@ async function renewFeed() {
           <label class="fieldset py-0"><span class="fieldset-legend">Réserver jusqu'à (jours à l'avance)</span><input v-model.number="form.maxAdvanceDays" type="number" min="1" max="365" class="input input-sm w-full" required></label>
           <label class="fieldset py-0"><span class="fieldset-legend">Annulation en ligne jusqu'à (heures avant)</span><input v-model.number="form.cancelNoticeHours" type="number" min="0" max="720" class="input input-sm w-full" required></label>
           <label class="fieldset py-0"><span class="fieldset-legend">Rappel par e-mail (heures avant, 0 : aucun)</span><input v-model.number="form.reminderHours" type="number" min="0" max="168" class="input input-sm w-full" required></label>
+          <div class="sm:col-span-2 lg:col-span-3">
+            <label class="flex items-start gap-2 cursor-pointer text-sm">
+              <input v-model="form.reminderSms" type="checkbox" class="checkbox checkbox-sm mt-0.5" :disabled="!form.reminderHours" data-settings-reminder-sms>
+              <span>
+                Rappeler aussi par SMS, au numéro de portable laissé à la réservation
+                <span class="block text-base-content/60">
+                  Au même moment que l'e-mail de rappel. Chaque SMS se paie ; rien ne part vers un numéro fixe ou sans numéro.
+                  <template v-if="!data.sms.configured">
+                    <span class="text-warning" data-settings-sms-unconfigured>L'envoi de SMS n'est pas réglé sur ce site : aucun SMS ne part.</span>
+                    <NuxtLink :to="`/admin/modules/${data.sms.module?.id ?? 'brevo'}`" class="link">Régler l'expéditeur des SMS</NuxtLink>
+                  </template>
+                </span>
+              </span>
+            </label>
+          </div>
           <label class="fieldset py-0 sm:col-span-2 lg:col-span-3"><span class="fieldset-legend">Lieu du rendez-vous (rappelé dans l'e-mail et l'agenda)</span><input v-model="form.location" class="input input-sm w-full" maxlength="200" placeholder="12 rue des Lilas, 69003 Lyon — ou « par téléphone »"></label>
         </div>
       </div>
@@ -319,6 +353,36 @@ async function renewFeed() {
       <div class="flex items-center gap-3">
         <button class="btn btn-primary" :disabled="saving || !dirty" data-settings-save>{{ saving ? 'Enregistrement…' : 'Enregistrer les réglages' }}</button>
         <span v-if="dirty" class="text-sm text-base-content/60">Modifications non enregistrées.</span>
+      </div>
+
+      <div class="card bg-base-100 border border-base-300 p-4 sm:p-5 space-y-2" data-appointments-calendars>
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="font-semibold grow">Tenir compte de son agenda</h2>
+          <button v-if="data.calendars.sources.length" type="button" class="btn btn-sm" :disabled="rereading" data-calendars-reread @click="rereadCalendars"><RefreshCw :size="14" :class="{ 'animate-spin': rereading }" />{{ rereading ? 'Lecture…' : 'Relire maintenant' }}</button>
+        </div>
+        <p class="text-sm text-base-content/60">
+          Les moments déjà occupés dans votre agenda (Google Agenda, Outlook, Apple) ne sont plus proposés aux visiteurs. Seuls les horaires sont lus,
+          jamais les titres ; un événement marqué « disponible » n'occupe rien. L'agenda est relu toutes les dix minutes environ, et juste avant chaque réservation.
+        </p>
+        <ul v-if="data.calendars.sources.length" class="space-y-1.5 text-sm">
+          <li v-for="(c, i) in data.calendars.sources" :key="i" class="flex flex-wrap items-baseline gap-x-2" data-calendar :data-ok="c.ok">
+            <span class="badge badge-sm badge-soft shrink-0" :class="c.ok ? 'badge-success' : 'badge-error'">{{ c.ok ? 'Lu' : 'Illisible' }}</span>
+            <span class="font-medium break-all">{{ c.host }}</span>
+            <span v-if="c.ok" class="text-base-content/70">
+              {{ readWhen(c.readAt) }} : {{ c.busy }} moment{{ c.busy > 1 ? 's' : '' }} occupé{{ c.busy > 1 ? 's' : '' }} dans les {{ data.settings.maxAdvanceDays }} prochains jours.
+              <template v-if="c.ignored">{{ c.ignored }} événement{{ c.ignored > 1 ? 's répétés selon une règle rare ne sont comptés' : ' répété selon une règle rare n\'est compté' }} qu'à {{ c.ignored > 1 ? 'leur' : 'sa' }} première date.</template>
+            </span>
+            <span v-else class="text-error">
+              {{ c.detail }}
+              <template v-if="c.readAt">Les créneaux tiennent encore compte de ce qui a été lu {{ readWhen(c.readAt) }}.</template>
+              <template v-else>Les créneaux n'en tiennent pas compte.</template>
+            </span>
+          </li>
+        </ul>
+        <p class="text-sm">
+          <NuxtLink to="/admin/modules/appointments" class="link" data-calendars-settings>{{ data.calendars.sources.length ? 'Changer ou retirer l\'adresse d\'un agenda' : 'Indiquer l\'adresse d\'un agenda' }}</NuxtLink>
+          <span class="text-base-content/60"> (réglages du module). Un rendez-vous saisi ici, dans le back-office, n'est pas retenu par cet agenda.</span>
+        </p>
       </div>
 
       <div class="card bg-base-100 border border-base-300 p-4 sm:p-5 space-y-2">

@@ -135,6 +135,7 @@ export type WorkflowTrigger = { event: string; /** Types de contenu concernés ;
 export type WorkflowAction =
   | { kind: 'email'; to: string; subject: string; body: string; /** Adresse à laquelle répondre (une variable est possible). */ replyTo?: string }
   | { kind: 'webhook'; /** Adresse appelée. En base, elle est chiffrée (voir `sealWorkflowActions`, server/utils/workflows.ts). */ url: string }
+  | { kind: 'sms'; /** Numéros destinataires, séparés par des virgules (une variable est possible), et texte. */ to: string; body: string }
 export type WorkflowStep = { kind: WorkflowAction['kind']; status: 'success' | 'error' | 'skipped'; detail: string; ms: number }
 
 export const workflows = sqliteTable('cms_workflows', {

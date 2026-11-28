@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronDown, ChevronUp, Mail, Trash2, Webhook } from '@lucide/vue'
+import { ArrowLeft, ChevronDown, ChevronUp, Mail, MessageSquareText, Trash2, Webhook } from '@lucide/vue'
+import { SMS, smsSegments, smsText } from '../../../../shared/sms'
 
 definePageMeta({ layout: 'admin', middleware: ['cms-auth', 'cms-admin'] })
 
-type Action = { kind: 'email'; to: string; subject: string; body: string; replyTo?: string } | { kind: 'webhook'; url: string }
+type Action = { kind: 'email'; to: string; subject: string; body: string; replyTo?: string } | { kind: 'webhook'; url: string } | { kind: 'sms'; to: string; body: string }
 type Variable = { key: string; label: string }
 type Data = {
   workflows: { id: string; name: string; enabled: boolean; trigger: { event: string; types: string[] }; actions: Action[] }[]
   /** Déclencheurs du core et des modules actifs, avec leurs variables et ce sur quoi on peut les restreindre. */
   events: { name: string; label: string; variables: Variable[]; targets: { key: string; label: string }[]; targetsLabel: string }[]
   emailConfigured: boolean
+  smsConfigured: boolean
+  smsModule: { id: string; label: string } | null
 }
 
 const route = useRoute()
@@ -58,8 +61,11 @@ watch(trigger, (t) => { form.trigger.types = form.trigger.types.filter(key => t.
 const toggleType = (key: string) => { form.trigger.types = form.trigger.types.includes(key) ? form.trigger.types.filter(t => t !== key) : [...form.trigger.types, key] }
 
 function addAction(kind: Action['kind']) {
-  form.actions.push(kind === 'email' ? { kind, to: '', subject: '', body: '' } : { kind, url: '' })
+  form.actions.push(kind === 'email' ? { kind, to: '', subject: '', body: '' } : kind === 'sms' ? { kind, to: '', body: '' } : { kind, url: '' })
 }
+const actionTitle = { email: 'Envoyer un e-mail', webhook: 'Appeler un service externe', sms: 'Envoyer un SMS' }
+/** Ce que coûtera le texte saisi, variables non remplacées : un ordre de grandeur, dit comme tel. */
+const smsCount = (text: string) => { const sent = smsText(text); return { length: sent.length, messages: Math.min(smsSegments(sent), SMS.maxSegments) } }
 function moveAction(i: number, delta: number) {
   form.actions.splice(i + delta, 0, form.actions.splice(i, 1)[0]!)
 }
@@ -102,7 +108,8 @@ async function save() {
 const testResult = ref<{ status: string; steps: { kind: string; status: 'success' | 'error' | 'skipped'; detail: string }[] } | null>(null)
 async function test() {
   if (dirty.value && !(await save())) return
-  if (form.actions.some(a => a.kind === 'email') && data.emailConfigured && !confirm('Le test envoie réellement les e-mails et appelle réellement les services. Continuer ?')) return
+  const reallySends = (form.actions.some(a => a.kind === 'email') && data.emailConfigured) || (form.actions.some(a => a.kind === 'sms') && data.smsConfigured)
+  if (reallySends && !confirm(`Le test envoie réellement les e-mails${form.actions.some(a => a.kind === 'sms') ? ' et les SMS (payants)' : ''}, et appelle réellement les services. Continuer ?`)) return
   try {
     testResult.value = await cmsApi(`/api/cms/workflows/${form.id}/test`, { method: 'POST' })
   }
@@ -165,7 +172,7 @@ const statusMeta = { success: { label: 'Réussi', cls: 'badge-success' }, error:
         <div v-for="(action, i) in form.actions" :key="i" class="card bg-base-100 border border-base-300 p-5 space-y-3">
           <div class="flex items-center gap-2">
             <span class="badge badge-neutral badge-sm">{{ i + 1 }}</span>
-            <span class="font-semibold">{{ action.kind === 'email' ? 'Envoyer un e-mail' : 'Appeler un service externe' }}</span>
+            <span class="font-semibold">{{ actionTitle[action.kind] }}</span>
             <div class="ml-auto flex gap-1">
               <button class="btn btn-ghost btn-xs" :disabled="i === 0" title="Monter" aria-label="Monter" @click="moveAction(i, -1)"><ChevronUp :size="14" /></button>
               <button class="btn btn-ghost btn-xs" :disabled="i === form.actions.length - 1" title="Descendre" aria-label="Descendre" @click="moveAction(i, 1)"><ChevronDown :size="14" /></button>
@@ -193,6 +200,27 @@ const statusMeta = { success: { label: 'Réussi', cls: 'badge-success' }, error:
               <textarea v-model="action.body" class="textarea w-full" rows="6" @focus="remember(i, 'body', $event)" />
             </fieldset>
           </template>
+          <template v-else-if="action.kind === 'sms'">
+            <div v-if="!data.smsConfigured" class="alert alert-warning alert-soft text-sm" role="alert" data-sms-unconfigured>
+              <span>
+                L'envoi de SMS n'est pas réglé sur ce site : cette action ne fera rien tant qu'il ne l'est pas.
+                <NuxtLink :to="`/admin/modules/${data.smsModule?.id ?? 'brevo'}`" class="link">Régler l'expéditeur des SMS</NuxtLink>
+              </span>
+            </div>
+            <fieldset class="fieldset">
+              <legend class="fieldset-legend">Numéros</legend>
+              <input v-model="action.to" class="input w-full" placeholder="06 12 34 56 78" data-sms-to @focus="remember(i, 'to', $event)">
+              <p class="label whitespace-normal">Un numéro de portable, ou plusieurs séparés par des virgules ({{ SMS.maxRecipients }} au plus). Une variable est possible : le numéro laissé par la personne, par exemple.</p>
+            </fieldset>
+            <fieldset class="fieldset">
+              <legend class="fieldset-legend">Texte</legend>
+              <textarea v-model="action.body" class="textarea w-full" rows="3" maxlength="1000" data-sms-body @focus="remember(i, 'body', $event)" />
+              <p class="label whitespace-normal" data-sms-count>
+                {{ smsCount(action.body).length }} caractère{{ smsCount(action.body).length > 1 ? 's' : '' }}, soit {{ smsCount(action.body).messages }} SMS par numéro, avant le remplacement des variables.
+                Chaque SMS se paie ; au-delà de {{ SMS.maxSegments }}, le texte est coupé. Les accents rares et les émoticônes sont retirés.
+              </p>
+            </fieldset>
+          </template>
           <fieldset v-else class="fieldset">
             <legend class="fieldset-legend">Adresse à appeler</legend>
             <input v-model="action.url" class="input w-full" placeholder="https://…">
@@ -204,6 +232,7 @@ const statusMeta = { success: { label: 'Réussi', cls: 'badge-success' }, error:
           <span class="text-sm text-base-content/60">{{ form.actions.length ? 'Puis :' : 'Ajouter une action :' }}</span>
           <button class="btn btn-sm" @click="addAction('email')"><Mail :size="16" />Envoyer un e-mail</button>
           <button class="btn btn-sm" @click="addAction('webhook')"><Webhook :size="16" />Appeler un service externe</button>
+          <button class="btn btn-sm" data-add-sms @click="addAction('sms')"><MessageSquareText :size="16" />Envoyer un SMS</button>
         </div>
         <p v-if="form.actions.length > 1" class="text-xs text-base-content/50">Les actions s'exécutent dans l'ordre. Si l'une échoue, les suivantes sont quand même exécutées.</p>
       </div>
@@ -211,7 +240,7 @@ const statusMeta = { success: { label: 'Réussi', cls: 'badge-success' }, error:
       <aside class="space-y-4 lg:sticky lg:top-32">
         <div class="card bg-base-100 border border-base-300 p-4 text-sm space-y-2">
           <div class="font-semibold">Variables</div>
-          <p class="text-xs text-base-content/60">Cliquez dans un champ d'e-mail puis sur une variable pour l'insérer. Elle sera remplacée par sa valeur au déclenchement.</p>
+          <p class="text-xs text-base-content/60">Cliquez dans un champ d'e-mail ou de SMS puis sur une variable pour l'insérer. Elle sera remplacée par sa valeur au déclenchement.</p>
           <button v-for="v in variables" :key="v.key" type="button" class="block w-full text-left rounded px-1.5 py-1 hover:bg-base-200 cursor-pointer" @mousedown.prevent="insert(v.key)">
             <code class="text-xs">{{ '{' + '{ ' + v.key + ' }' + '}' }}</code>
             <div class="text-xs text-base-content/60">{{ v.label }}</div>

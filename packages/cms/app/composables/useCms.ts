@@ -303,6 +303,12 @@ export function useCmsSeo(entry: MaybeRefOrGetter<SeoEntry>, options: SeoOptions
  * Le serveur valide tout (champs obligatoires, formats, longueurs) et renvoie un message par champ dans `errors`.
  * `trap` est un champ piège facultatif : laissé invisible, il n'est rempli que par les robots, dont l'envoi est ignoré.
  * Anti-robots (module `turnstile`) : placer `<CmsTurnstile />` dans le formulaire ; son jeton part avec le message.
+ *
+ * Pièces jointes (champ `f.file()` du formulaire) : le navigateur ne lie pas un champ de fichier par `v-model`,
+ * `attach` range donc les fichiers choisis dans `values` ; ils partent avec le message.
+ *
+ *     <input type="file" multiple accept="image/*,application/pdf" @change="form.attach('photos', $event)">
+ *     <p v-if="form.errors.photos">{{ form.errors.photos }}</p>
  */
 export function useCmsForm<K extends Key<Forms>>(id: K, initial: Partial<Forms[K]> = {}) {
   type T = Forms[K]
@@ -318,6 +324,18 @@ export function useCmsForm<K extends Key<Forms>>(id: K, initial: Partial<Forms[K
   // `<CmsTurnstile />` placé dans la même page retrouve ce formulaire tout seul.
   if (getCurrentInstance()) provide(CMS_FORM_PROTECTION, protection)
 
+  /**
+   * Range dans `values` les fichiers choisis pour un champ `f.file()` : l'événement `change` d'un `<input type="file">`
+   * (une liste si le champ porte `multiple`, sinon un seul fichier), une liste de fichiers (glisser-déposer), un
+   * fichier, ou rien pour vider le champ.
+   */
+  function attach(key: keyof T & string, source?: Event | FileList | File[] | File | null) {
+    const input = source instanceof Event ? source.target as HTMLInputElement | null : null
+    const list = input ? [...(input.files ?? [])] : !source || source instanceof Event ? [] : source instanceof File ? [source] : [...source]
+    const single = input ? !input.multiple : source instanceof File || !source
+    ;(values as Record<string, unknown>)[key] = single ? list[0] ?? null : list
+  }
+
   async function submit() {
     if (pending.value) return false
     errors.value = {}
@@ -332,7 +350,16 @@ export function useCmsForm<K extends Key<Forms>>(id: K, initial: Partial<Forms[K
     try {
       // Provenance du visiteur (annonce, e-mail, autre site…) : voir `useCmsAttribution.ts`.
       const origin = cmsOriginToSend()
-      await cmsApi(`/api/forms/${id}`, { method: 'POST', body: { values, website: trap.value, ...(origin ? { origin } : {}), ...(protection.active.value ? { turnstile: protection.token.value } : {}) } })
+      // Les fichiers joints partent à part du reste : un envoi en plusieurs parties, le message dans `payload`.
+      const { plain, files } = cmsSplitFormFiles(values as Record<string, unknown>)
+      const payload = { values: plain, website: trap.value, ...(origin ? { origin } : {}), ...(protection.active.value ? { turnstile: protection.token.value } : {}) }
+      let body: FormData | typeof payload = payload
+      if (files.length) {
+        body = new FormData()
+        body.append('payload', JSON.stringify(payload))
+        for (const [key, file] of files) body.append(`file:${key}`, file, file.name)
+      }
+      await cmsApi(`/api/forms/${id}`, { method: 'POST', body })
       sent.value = true
       for (const key of Object.keys(values)) delete (values as Record<string, unknown>)[key]
       Object.assign(values, initial)
@@ -350,7 +377,20 @@ export function useCmsForm<K extends Key<Forms>>(id: K, initial: Partial<Forms[K
       pending.value = false
     }
   }
-  return { values, errors, error, pending, sent, trap, protection, submit }
+  return { values, errors, error, pending, sent, trap, protection, attach, submit }
+}
+
+/** Sépare les fichiers choisis (un `File`, une liste de `File`) des autres valeurs d'un formulaire. */
+function cmsSplitFormFiles(values: Record<string, unknown>) {
+  const isFile = (v: unknown): v is File => typeof File !== 'undefined' && v instanceof File
+  const plain: Record<string, unknown> = {}
+  const files: [string, File][] = []
+  for (const [key, value] of Object.entries(values)) {
+    const list = isFile(value) ? [value] : typeof FileList !== 'undefined' && value instanceof FileList ? [...value] : Array.isArray(value) && value.length && value.every(isFile) ? value : null
+    if (list) for (const file of list) files.push([key, file])
+    else plain[key] = value
+  }
+  return { plain, files }
 }
 
 // ───────────── Lettre d'information (module `newsletter`) ─────────────
@@ -419,7 +459,7 @@ export function useCmsNewsletter(options: { locale?: MaybeRefOrGetter<string | u
 
 export type CmsAppointmentService = { id: string; label: string; duration: number; description: string; /** Acompte demandé, prêt à afficher (« 30,00 € »), ou null. */ deposit: string | null }
 export type CmsAppointmentDay = { /** Jour du site (AAAA-MM-JJ). */ date: string; slots: { /** Instant du créneau, à renvoyer tel quel. */ at: string; /** Heure du site (« 09:30 »). */ time: string }[] }
-type CmsAppointmentInfo = { services: CmsAppointmentService[]; timeZone: string; location: string; maxAdvanceDays: number; cancelNoticeHours: number; today: string }
+type CmsAppointmentInfo = { services: CmsAppointmentService[]; timeZone: string; location: string; maxAdvanceDays: number; cancelNoticeHours: number; /** Un rappel par SMS partira si un numéro de portable est laissé. */ smsReminder: boolean; today: string }
 
 /**
  * Prise de rendez-vous, prête à brancher sur une page :

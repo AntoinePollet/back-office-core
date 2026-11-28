@@ -33,6 +33,18 @@ const config = defineCms({
           consent: f.boolean({ label: 'J\'accepte que mes données soient utilisées pour me répondre', required: true }),
         },
       },
+      // Demande de devis avec pièces jointes : des photos (plusieurs) et un document PDF. Voir la page /devis.
+      quote: {
+        label: 'Demande de devis',
+        fields: {
+          name: f.text({ label: 'Nom', required: true }),
+          email: f.text({ label: 'E-mail', required: true, format: 'email' }),
+          phone: f.text({ label: 'Téléphone', format: 'tel' }),
+          details: f.textarea({ label: 'Votre projet', required: true }),
+          photos: f.file({ label: 'Photos', multiple: true, max: 3, accept: ['image/*'], maxSize: 2 }),
+          plan: f.file({ label: 'Plan ou document (PDF)', accept: ['application/pdf'] }),
+        },
+      },
     }),
     // Paiement en ligne des produits de la boutique : le prix vient du champ « price », saisi dans le back-office.
     stripe({

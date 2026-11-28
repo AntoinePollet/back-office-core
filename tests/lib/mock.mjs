@@ -6,7 +6,10 @@ import { createGoogle } from './mock-google.mjs'
 
 /**
  * - POST /v3/smtp/email → 201, comme Brevo
- * - GET /v3/account → le compte Brevo, ou 401 avec la clé « mauvaise-cle »
+ * - GET /v3/account → le compte Brevo (avec ses crédits SMS), ou 401 avec la clé « mauvaise-cle »
+ * - POST /v3/transactionalSMS/send → 201, comme Brevo ; 400 « not_enough_credits » pour le numéro 33700000402
+ * - agenda externe (module rendez-vous) : GET /agenda/pro.ics et /agenda/perso.ics → l'agenda réglé par
+ *   POST /agenda/_regler { pro: { ics, status, delay }, perso: { … } } ; GET /agenda/page → une page HTML
  * - POST /client/v4/graphql → statistiques Cloudflare Web Analytics (voir mock-cloudflare.mjs)
  * - POST /turnstile/v0/siteverify → vérification d'un jeton Turnstile ; GET /turnstile/v0/api.js → faux script Turnstile
  * - /echec → 500 ; /introuvable → 404 ; /refuse → 403 (vérification des liens)
@@ -35,6 +38,8 @@ import { createGoogle } from './mock-google.mjs'
 export async function startMock(port) {
   const calls = []
   const watched = { status: 200, delay: 0 }
+  const EMPTY_CALENDAR = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//faux//FR\r\nEND:VCALENDAR\r\n'
+  const agendas = { pro: { ics: EMPTY_CALENDAR, status: 200, delay: 0 }, perso: { ics: EMPTY_CALENDAR, status: 200, delay: 0 } }
   const google = createGoogle()
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
@@ -56,6 +61,11 @@ export async function startMock(port) {
       // Page surveillée (module de surveillance) : son état se règle par POST /surveille/_regler { status, delay }.
       if (req.url === '/surveille/_regler') { Object.assign(watched, body); return res.end('{}') }
       if (req.url === '/surveille') return setTimeout(() => { res.statusCode = watched.status; res.setHeader('content-type', 'text/html'); res.end('<h1>Page surveillée</h1>') }, watched.delay)
+      // Agendas externes (module rendez-vous) : leur contenu et leurs pannes se règlent par POST /agenda/_regler.
+      if (req.url === '/agenda/_regler') { for (const [name, patch] of Object.entries(body ?? {})) Object.assign(agendas[name] ?? {}, patch); return res.end('{}') }
+      const agenda = agendas[/^\/agenda\/(pro|perso)\.ics(\?|$)/.exec(req.url)?.[1]]
+      if (agenda) return setTimeout(() => { res.statusCode = agenda.status; res.setHeader('content-type', 'text/calendar; charset=utf-8'); res.end(agenda.status === 200 ? agenda.ics : 'Not Found') }, agenda.delay)
+      if (req.url === '/agenda/page') { res.setHeader('content-type', 'text/html'); return res.end('<!doctype html><title>Connexion</title><h1>Connectez-vous</h1>') }
       if (req.url.startsWith('/anthropic/')) return anthropic(req, res, body)
       if (req.url.startsWith('/stripe/')) return stripe(req, res, body)
       if (req.url.startsWith('/github/')) return github(req, res, body)
@@ -81,7 +91,13 @@ export async function startMock(port) {
       // Compte Brevo : sert à vérifier une clé d'API. « mauvaise-cle » est refusée, comme une clé inconnue de Brevo.
       if (req.url === '/v3/account') {
         if (req.headers['api-key'] === 'mauvaise-cle') { res.statusCode = 401; return res.end('{"code":"unauthorized","message":"Key not found"}') }
-        return res.end('{"email":"contact@cabinet-durand.fr","companyName":"Cabinet Durand"}')
+        return res.end('{"email":"contact@cabinet-durand.fr","companyName":"Cabinet Durand","plan":[{"type":"free","creditsType":"sendLimit","credits":300},{"type":"sms","creditsType":"sendLimit","credits":15}]}')
+      }
+      // SMS transactionnels de Brevo : un numéro sert à jouer le refus (crédits épuisés).
+      if (req.url === '/v3/transactionalSMS/send') {
+        if (body?.recipient === '33700000402') { res.statusCode = 400; return res.end('{"code":"not_enough_credits","message":"Not enough SMS credits"}') }
+        res.statusCode = 201
+        return res.end('{"messageId":1511882900100020}')
       }
       res.statusCode = req.url === '/v3/smtp/email' ? 201 : 200
       res.end('{"messageId":"test"}')

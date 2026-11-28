@@ -101,8 +101,14 @@ interface OptsOf {
    * aussi dans un répéteur. Voir `MediaOpts`.
    */
   image: Common & MediaOpts
-  /** Fichier de la médiathèque (PDF…). Valeur : Media. Avec `multiple: true` : une liste de fichiers, comme une galerie. */
-  file: Common & MediaOpts & { accept?: readonly string[] }
+  /**
+   * Fichier de la médiathèque (PDF…). Valeur : Media. Avec `multiple: true` : une liste de fichiers, comme une galerie.
+   *
+   * Dans un formulaire du site (`forms({ … })`), c'est une pièce jointe envoyée par le visiteur : `accept` liste les
+   * types de fichier permis (défaut : photos et PDF ; `'image/*'` pour toutes les images) et `maxSize` le poids d'un
+   * fichier en mégaoctets (défaut : 5, au plus 10). Voir shared/form-files.ts.
+   */
+  file: Common & MediaOpts & { accept?: readonly string[]; maxSize?: number }
   /** Lien vers une page du site ou une adresse externe. Valeur : Link. */
   link: Common
   /** Référence vers une autre collection. Valeur : EntryRef, ou un tableau si `multiple`. */

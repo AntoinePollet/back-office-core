@@ -75,7 +75,7 @@ export default async function (t) {
   await step('workflow « formulaire envoyé » : proposé avec ses formulaires et les variables de leurs champs', async () => {
     const { events } = await json(page, '/api/cms/workflows')
     const event = events.find(e => e.name === 'form.submitted')
-    check(event?.label === 'Un formulaire du site est envoyé' && event.targetsLabel === 'Pour quels formulaires' && event.targets.map(x => x.label).join() === 'Contact', JSON.stringify(event))
+    check(event?.label === 'Un formulaire du site est envoyé' && event.targetsLabel === 'Pour quels formulaires' && event.targets.map(x => x.label).join() === 'Contact,Demande de devis', JSON.stringify(event))
     const keys = event.variables.map(v => v.key)
     check(['form.summary', 'fields.email', 'fields.message', 'site.name'].every(k => keys.includes(k)) && !keys.includes('user.email'), keys.join())
     await page.goto(B + '/admin/workflows/new', { waitUntil: 'networkidle0' })

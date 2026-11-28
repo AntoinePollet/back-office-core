@@ -1,9 +1,8 @@
-import { eq } from 'drizzle-orm'
-import { requireSubmissionsAccess } from '../../../../cms-modules/forms'
+import { deleteSubmission, requireSubmissionsAccess } from '../../../../cms-modules/forms'
 
-/** Supprime définitivement un message reçu. */
+/** Supprime définitivement un message reçu, et ses pièces jointes. */
 export default defineEventHandler(async (event) => {
   await requireSubmissionsAccess(event)
-  await useDb(event).delete(schema.formSubmissions).where(eq(schema.formSubmissions.id, getRouterParam(event, 'id')!))
+  await deleteSubmission(event, getRouterParam(event, 'id')!)
   return { ok: true }
 })

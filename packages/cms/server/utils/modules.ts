@@ -72,6 +72,8 @@ export type ModuleWorkflowEvent = {
 }
 
 export type MailMessage = { to: string[]; subject: string; html: string; replyTo?: string }
+/** Un SMS prêt à partir : numéro en forme internationale, chiffres seuls (« 33612345678 »), texte déjà ramené à l'alphabet des SMS. */
+export type SmsMessage = { to: string; text: string }
 
 /**
  * Logo d'un module, affiché dans l'écran « Modules ». Un tracé SVG dans une grille de 24 × 24.
@@ -125,6 +127,16 @@ export type CmsModuleDefinition = {
     /** Vérifie que la liste existe ; renvoie son nom. */
     check: (event: H3Event, settings: ModuleSettings, list: string) => Promise<string>
   }
+  /**
+   * Le module sait envoyer des SMS (voir server/utils/sms.ts). `sender` renvoie null tant que l'expéditeur des SMS
+   * n'est pas réglé : le site n'en envoie alors pas. `countries` : les indicatifs des pays desservis ; le premier
+   * est celui des numéros écrits sans indicatif, et aucun SMS ne part vers un autre pays.
+   */
+  sms?: {
+    sender: (settings: ModuleSettings) => string | null
+    countries: (settings: ModuleSettings) => string[]
+    send: (event: H3Event, settings: ModuleSettings, message: SmsMessage) => Promise<void>
+  }
   /** Déclencheurs de workflow apportés par le module. */
   workflowEvents?: () => ModuleWorkflowEvent[]
   /** Lien vers l'écran du module dans le back-office, s'il en a un en plus de ses réglages. */
@@ -133,6 +145,11 @@ export type CmsModuleDefinition = {
   details?: (event: H3Event) => { label: string; value: string; help?: string }[]
   /** Refuse des réglages mal saisis à l'enregistrement : un message par réglage refusé (clé du réglage → message). */
   validate?: (values: ModuleSettings) => Record<string, string>
+  /**
+   * Même contrôle pour les clés qui viennent d'être saisies (en clair, le temps de l'enregistrement) : une clé qui
+   * est une adresse, par exemple, doit en être une. Une clé déjà enregistrée et laissée telle quelle n'y passe pas.
+   */
+  validateSecrets?: (secrets: ModuleSettings) => Record<string, string>
   /** Les réglages changent les pages du site (balise, clé publique) : leur enregistrement vide le cache du site. */
   affectsSite?: boolean
   /** Le module mesure l'audience du site. */
@@ -304,6 +321,8 @@ export async function saveModuleSettings(event: H3Event, definition: CmsModuleDe
   const row = await loadRow(event, definition.id)
   const values: Record<string, string> = {}
   const secrets: Record<string, StoredSecret> = {}
+  /** Clés saisies à l'instant, en clair : seulement pour les contrôler. */
+  const typed: ModuleSettings = {}
   for (const field of definition.settings ?? []) {
     if (field.type === 'text') {
       const value = String(body.values?.[field.key] ?? row?.values[field.key] ?? '').trim()
@@ -324,10 +343,11 @@ export async function saveModuleSettings(event: H3Event, definition: CmsModuleDe
     else if (given !== null && String(given).trim()) {
       const plain = String(given).trim()
       if (plain.length > 500) throw createError({ statusCode: 400, message: `${field.label} : 500 caractères au maximum.` })
+      typed[field.key] = plain
       secrets[field.key] = { value: await encryptSecret(siteSecret(event), plain), hint: secretHint(plain) }
     }
   }
-  const invalid = Object.values(definition.validate?.(values) ?? {})
+  const invalid = [...Object.values(definition.validate?.(values) ?? {}), ...Object.values(definition.validateSecrets?.(typed) ?? {})]
   if (invalid.length) throw createError({ statusCode: 400, message: invalid.join(' ') })
   const data = { values, secrets, updatedBy: userId, updatedAt: new Date() }
   await useDb(event).insert(schema.moduleSettings).values({ module: definition.id, ...data })
