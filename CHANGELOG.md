@@ -13,6 +13,34 @@ continuent de marcher ; `X.0.0` demande d'adapter les sites.
 <!-- Notez ici chaque changement au fil de l'eau, du point de vue de la personne qui met son site à jour.
      Rubriques possibles : ### Nouveautés, ### Correctifs, ### À faire dans votre site (action demandée au développeur). -->
 
+### Nouveautés
+
+- **Formulaires : pièces jointes.** Un champ `f.file()` dans `forms({ … })` laisse le visiteur joindre des photos, un
+  PDF ou un document (`multiple`, `max`, `maxSize`, `accept`). Côté page, `form.attach('photos', $event)` sur le
+  `change` d'un `<input type="file">`. Le type est lu dans le fichier, pas dans son nom ; les fichiers sont rangés
+  dans un dossier que `/media` ne sert jamais et se téléchargent depuis « Messages reçus » (administrateurs et
+  éditeurs) ; ils sont effacés avec leur message. Voir le README du site, « Pièces jointes ».
+- **SMS par Brevo.** Le module Brevo envoie aussi des SMS dès que son réglage « Expéditeur des SMS » est rempli :
+  nouvelle action de workflow « Envoyer un SMS » (un numéro fixe, ou celui que le visiteur a laissé), et rappel des
+  rendez-vous par SMS. Les textes sont ramenés à l'alphabet des SMS et coupés à trois messages ; un numéro fixe,
+  illisible ou hors des pays réglés (la France, sans réglage) ne reçoit rien. « Vérifier la connexion » dit les crédits SMS restants. Voir « Envoi de SMS ».
+- **Rendez-vous : tenir compte de son agenda.** L'adresse iCal d'un agenda (Google Agenda, Outlook, Apple), collée
+  dans les réglages du module, retire des créneaux proposés les moments où cet agenda est occupé. Seuls les horaires
+  sont lus ; l'adresse est enregistrée chiffrée. L'écran « Rendez-vous » dit quand l'agenda a été lu, ou pourquoi il
+  ne l'est plus. Deux agendas au plus.
+- **Rendez-vous : rappel par SMS** (case « Rappeler aussi par SMS » des réglages), au numéro de portable laissé à la
+  réservation. `useCmsAppointments().info.value?.smsReminder` permet à la page de l'annoncer.
+
+### À faire dans votre site
+
+- Rien n'est demandé : sans champ `f.file()`, sans expéditeur de SMS et sans adresse d'agenda, tout fonctionne comme
+  avant. Aucune migration de base.
+- Si le site range lui-même des fichiers dans le stockage de la médiathèque : le dossier `_formulaires/` est désormais
+  réservé aux pièces jointes, et `/media/_formulaires/…` répond « introuvable », comme `/media/_sauvegardes/…`.
+- Un envoi de formulaire avec fichiers pèse jusqu'à 30 Mo : un serveur frontal placé devant un serveur Node doit
+  laisser passer cette taille sur `/api/forms/…`. Le Caddy fourni ne limite rien ; nginx s'arrête à 1 Mo tant que
+  `client_max_body_size` n'est pas réglé (c'est déjà nécessaire pour envoyer des fichiers dans la médiathèque).
+
 ## 0.15.1 — 2026-11-27
 
 Version de sécurité, à la suite d'une relecture du core. Un seul point est grave, et ne touche que les sites sur

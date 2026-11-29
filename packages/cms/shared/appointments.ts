@@ -16,6 +16,7 @@
 import { csvCell } from './activity'
 import { normalizeEmail } from './newsletter'
 import { wallTime, zonedInputs, zonedToInstant } from './schedule'
+import { prepareSms } from './sms'
 import { type CmsTheme, DEFAULT_THEME, luminance } from './theme'
 
 export const APPOINTMENTS = {
@@ -79,6 +80,8 @@ export type AppointmentSettings = {
   cancelNoticeHours: number
   /** Rappel par e-mail ce nombre d'heures avant ; 0 : pas de rappel. */
   reminderHours: number
+  /** Le rappel part aussi par SMS, au numéro de portable laissé à la réservation (demande un envoi de SMS réglé). */
+  reminderSms: boolean
   /** Jours fermés (congés, jours fériés) : du … au …, bornes comprises. */
   closed: AppointmentClosure[]
   /** Où a lieu le rendez-vous (adresse, « par téléphone »…) : rappelé dans l'e-mail et l'agenda. */
@@ -94,6 +97,7 @@ export const DEFAULT_APPOINTMENT_SETTINGS: AppointmentSettings = {
   maxAdvanceDays: 60,
   cancelNoticeHours: 24,
   reminderHours: 24,
+  reminderSms: false,
   closed: [],
   location: '',
 }
@@ -185,6 +189,7 @@ export function cleanAppointmentSettings(input: unknown): { settings: Appointmen
     maxAdvanceDays: int(raw.maxAdvanceDays, 'Réservation possible jusqu\'à (jours)', 1, 365),
     cancelNoticeHours: int(raw.cancelNoticeHours ?? 0, 'Annulation possible jusqu\'à (heures avant)', 0, 720),
     reminderHours: int(raw.reminderHours ?? 0, 'Rappel (heures avant)', 0, 168),
+    reminderSms: raw.reminderSms === true,
     location: String(raw.location ?? '').trim().slice(0, 200),
   }
   return errors.length ? { errors: [...new Set(errors)] } : { settings }
@@ -390,6 +395,7 @@ type Texts = {
   reason: string
   title: Record<AppointmentPageKind, string>
   text: Record<AppointmentPageKind, string>
+  smsReminder: (site: string, when: string, service: string) => string
   cancelButton: string
   payButton: (amount: string) => string
   tooLate: (hours: number) => string
@@ -422,6 +428,7 @@ const TEXTS: Record<'fr' | 'en', Texts> = {
       past: '',
       invalid: 'Le rendez-vous n\'existe plus, ou le lien a été mal recopié.',
     },
+    smsReminder: (site, when, service) => `${site} : rappel de votre rendez-vous ${when} (${service}).`,
     cancelButton: 'Annuler ce rendez-vous',
     payButton: amount => `Régler l'acompte de ${amount}`,
     tooLate: hours => `Il est trop tard pour l'annuler en ligne (moins de ${hours} h avant) : contactez-nous directement.`,
@@ -449,6 +456,7 @@ const TEXTS: Record<'fr' | 'en', Texts> = {
       past: '',
       invalid: 'The appointment no longer exists, or the link was copied incorrectly.',
     },
+    smsReminder: (site, when, service) => `${site}: reminder of your appointment on ${when} (${service}).`,
     cancelButton: 'Cancel this appointment',
     payButton: amount => `Pay the ${amount} deposit`,
     tooLate: hours => `It is too late to cancel online (less than ${hours} h before): please contact us directly.`,
@@ -509,6 +517,16 @@ export function appointmentEmail(kind: 'confirmed' | 'reminder' | 'cancelled-by-
   ].join('\n')
   const subject = kind === 'confirmed' ? t.confirmSubject(input.siteName) : kind === 'reminder' ? t.reminderSubject(input.siteName) : t.cancelSubject(input.siteName)
   return { subject, html }
+}
+
+/**
+ * Le rappel par SMS : une phrase, sans lien (l'e-mail de confirmation porte celui qui permet d'annuler), ramenée à
+ * l'alphabet des SMS et tenue dans deux messages au plus.
+ */
+export function appointmentSms(a: AppointmentView, input: { siteName: string; timeZone: string }) {
+  const t = appointmentTexts(a.locale)
+  const where = a.location ? ` ${a.location}` : ''
+  return prepareSms(`${t.smsReminder(input.siteName, formatAppointment(a.start, input.timeZone, a.locale), a.serviceLabel)}${where}`, 2)
 }
 
 export type AppointmentPage =

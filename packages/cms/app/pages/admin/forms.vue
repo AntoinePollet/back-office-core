@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { Download, Mail, Trash2 } from '@lucide/vue'
+import { Download, Mail, Paperclip, Trash2 } from '@lucide/vue'
 import { CHANNELS, type Channel, type OriginPeriod, PAID_CHANNELS, type StoredOrigin, channelOfRow, filterByOrigin } from '../../../shared/attribution'
+import { attachmentsOf, formatBytes } from '../../../shared/form-files'
 import { type FormDefinition, formDefinitions, formatFormValue } from '../../../shared/modules'
 
 definePageMeta({ layout: 'admin', middleware: 'cms-auth' })
@@ -27,6 +28,9 @@ const selected = ref<Submission | null>(null)
 const fieldsOf = (s: Submission) => Object.entries(forms[s.form]?.fields ?? {})
 /** Les deux premiers champs remplis, pour reconnaître un message dans la liste. */
 const preview = (s: Submission) => fieldsOf(s).map(([key, field]) => formatFormValue(field, s.values[key])).filter(Boolean).slice(0, 2)
+/** Adresse de téléchargement d'une pièce jointe : le champ et le rang du fichier, jamais sa place dans le stockage. */
+const fileUrl = (s: Submission, field: string, n: number) => `/api/cms/forms/submissions/${s.id}/file?field=${encodeURIComponent(field)}&n=${n}`
+const hasFiles = (s: Submission) => fieldsOf(s).some(([key, field]) => field.type === 'file' && attachmentsOf(s.values[key]).length)
 const replyAddress = (s: Submission) => {
   const found = fieldsOf(s).find(([key, field]) => field.format === 'email' && s.values[key])
   return found ? String(s.values[found[0]]) : null
@@ -48,7 +52,7 @@ async function setRead(s: Submission, read: boolean) {
   }
 }
 async function remove(s: Submission) {
-  if (!confirm('Supprimer définitivement ce message ?')) return
+  if (!confirm(hasFiles(s) ? 'Supprimer définitivement ce message et ses pièces jointes ?' : 'Supprimer définitivement ce message ?')) return
   try {
     await cmsApi(`/api/cms/forms/submissions/${s.id}`, { method: 'DELETE' })
     data.value.submissions = data.value.submissions.filter(x => x.id !== s.id)
@@ -93,7 +97,7 @@ onMounted(() => {
     <div class="flex flex-wrap items-center gap-3 mb-6">
       <div>
         <h1 class="text-2xl font-bold">Messages reçus</h1>
-        <p class="text-sm text-base-content/60">Ce que les visiteurs envoient par les formulaires du site. Un message est conservé {{ data.retentionDays }} jours.</p>
+        <p class="text-sm text-base-content/60">Ce que les visiteurs envoient par les formulaires du site. Un message est conservé {{ data.retentionDays }} jours, ses pièces jointes aussi.</p>
       </div>
       <button class="btn btn-sm ml-auto" :disabled="!list.length" @click="exportCsv"><Download :size="16" />Exporter</button>
     </div>
@@ -121,6 +125,7 @@ onMounted(() => {
                 <span class="block truncate" :class="{ 'font-semibold': !s.read }">{{ preview(s)[0] ?? 'Message' }}</span>
                 <span class="block truncate text-sm text-base-content/60">{{ preview(s)[1] }}</span>
               </span>
+              <Paperclip v-if="hasFiles(s)" :size="14" class="shrink-0 text-base-content/50" aria-label="Avec pièces jointes" />
               <span v-if="paidBadge(s)" class="badge badge-sm badge-accent badge-soft shrink-0" data-origin-badge>{{ paidBadge(s) }}</span>
               <span class="shrink-0 text-xs text-base-content/50">{{ cmsFormatWhen(s.createdAt) }}</span>
             </button>
@@ -135,7 +140,15 @@ onMounted(() => {
           <dl class="space-y-3">
             <div v-for="[key, field] in fieldsOf(selected)" :key="key">
               <dt class="text-base-content/60">{{ field.label }}</dt>
-              <dd class="whitespace-pre-wrap break-words">{{ formatFormValue(field, selected.values[key]) || '—' }}</dd>
+              <dd v-if="field.type === 'file' && attachmentsOf(selected.values[key]).length">
+                <ul class="space-y-1" data-submission-files>
+                  <li v-for="(a, n) in attachmentsOf(selected.values[key])" :key="a.key">
+                    <a :href="fileUrl(selected, key, n)" class="link inline-flex items-baseline gap-1.5 break-all" download data-submission-file><Paperclip :size="13" class="shrink-0 self-center" />{{ a.name }}</a>
+                    <span class="text-xs text-base-content/50 ml-1.5">{{ formatBytes(a.size) }}</span>
+                  </li>
+                </ul>
+              </dd>
+              <dd v-else class="whitespace-pre-wrap break-words">{{ formatFormValue(field, selected.values[key]) || '—' }}</dd>
             </div>
           </dl>
           <CmsOriginDetail :origin="selected.origin" :conversion="selected.conversion" />
@@ -144,6 +157,7 @@ onMounted(() => {
             <button class="btn btn-sm" @click="setRead(selected, false); selected = null">Marquer non lu</button>
             <button class="btn btn-sm btn-error btn-soft" title="Supprimer" aria-label="Supprimer" @click="remove(selected)"><Trash2 :size="16" /></button>
           </div>
+          <p v-if="hasFiles(selected)" class="text-xs text-base-content/50">Une pièce jointe vient d'un visiteur : ne l'ouvrez que si le message vous paraît digne de confiance.</p>
         </div>
       </aside>
     </div>

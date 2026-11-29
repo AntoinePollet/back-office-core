@@ -15,6 +15,8 @@
  * `{"$sealed":"…"}` pour une valeur sensible, chiffrée avec le secret du site, et `{"$blob":"…"}` pour des octets (base64).
  */
 
+import { FORM_FILES } from './form-files'
+
 export const BACKUP_FORMAT = 'backoffice-sauvegarde'
 export const BACKUP_VERSION = 1
 /** Dossier des sauvegardes dans le bucket. Le site ne sert jamais ce qui s'y trouve (voir `isPrivateKey`). */
@@ -52,10 +54,14 @@ export function parseBackupName(name: string): { createdAt: Date; kind: BackupKi
 }
 
 /**
- * Une clé du bucket que le site ne doit jamais servir : les sauvegardes. La casse est ignorée : sur un disque qui ne
- * la distingue pas (macOS, Windows), `_SAUVEGARDES/` désigne le même dossier.
+ * Une clé du bucket que le site ne doit jamais servir : les sauvegardes, et les pièces jointes envoyées par les
+ * formulaires du site (shared/form-files.ts), qui ne se lisent que depuis le back-office. La casse est ignorée : sur
+ * un disque qui ne la distingue pas (macOS, Windows), `_SAUVEGARDES/` désigne le même dossier.
  */
-export const isPrivateKey = (key: string) => key.replace(/^\/+/, '').toLowerCase().startsWith(BACKUP_PREFIX)
+export const isPrivateKey = (key: string) => {
+  const plain = key.replace(/^\/+/, '').toLowerCase()
+  return plain.startsWith(BACKUP_PREFIX) || plain.startsWith(FORM_FILES.prefix)
+}
 
 // ───────────── Ce qui est sauvegardé, protégé, restauré ─────────────
 

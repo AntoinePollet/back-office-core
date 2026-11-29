@@ -86,6 +86,8 @@ const slotLabel = computed(() => {
           <legend class="fieldset-legend">Téléphone (facultatif)</legend>
           <input v-model="booking.values.phone" name="phone" type="tel" class="input w-full" autocomplete="tel">
           <p v-if="booking.errors.value.phone" class="text-sm text-error">{{ booking.errors.value.phone }}</p>
+          <!-- Rappel par SMS réglé dans le back-office : le visiteur sait à quoi sert son numéro. -->
+          <p v-else-if="booking.info.value?.smsReminder" class="text-sm text-base-content/60" data-booking-sms>Avec un numéro de portable, vous recevrez aussi un rappel par SMS.</p>
         </fieldset>
         <fieldset class="fieldset">
           <legend class="fieldset-legend">Un mot sur votre demande (facultatif)</legend>

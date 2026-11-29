@@ -5,6 +5,8 @@ import type { CmsEvent } from './events'
 import type { ModuleWorkflowEvent } from './modules'
 import { adminEntryPath } from '../../shared/admin-paths'
 import { isPrivateHost } from '../../shared/health'
+import { SMS, formatPhone } from '../../shared/sms'
+import { SmsNumberError } from './sms'
 import { decryptSecret, encryptSecret } from '../../shared/secrets'
 
 type WorkflowRow = typeof schema.workflows.$inferSelect
@@ -180,6 +182,29 @@ async function runAction(event: H3Event, action: WorkflowAction, context: Contex
     await sendEmail(event, { to, subject: renderTemplate(action.subject, context), html: textToHtml(renderTemplate(action.body, context)), ...(replyTo ? { replyTo } : {}) })
     return { status: 'success', detail: `E-mail envoyé à ${to.join(', ')}` }
   }
+  if (action.kind === 'sms') {
+    const to = renderTemplate(action.to, context).split(/[,;\n]+/).map(n => n.trim()).filter(Boolean)
+    if (!to.length) return { status: 'skipped', detail: 'SMS non envoyé : aucun numéro (la personne n\'en a pas laissé).' }
+    if (to.length > SMS.maxRecipients) return { status: 'error', detail: `${SMS.maxRecipients} numéros au plus par SMS.` }
+    if (!(await smsStatus(event)).configured) return { status: 'skipped', detail: 'SMS non envoyé : l\'envoi de SMS n\'est pas configuré sur ce site (Modules → Brevo → Expéditeur des SMS).' }
+    const text = renderTemplate(action.body, context)
+    const sent: string[] = [], refused: string[] = []
+    /** Un service en panne ou des crédits épuisés sont un échec ; un numéro qui ne reçoit pas de SMS (fixe, illisible) ne l'est pas. */
+    let failed = false
+    for (const number of to) {
+      // Un numéro refusé n'empêche pas les autres de recevoir le message.
+      try {
+        const result = await sendSms(event, { to: number, text })
+        sent.push(`${formatPhone(result.to)} (${result.segments} message${result.segments > 1 ? 's' : ''})`)
+      }
+      catch (error) {
+        failed ||= !(error instanceof SmsNumberError)
+        refused.push((error as Error).message)
+      }
+    }
+    const detail = [sent.length ? `SMS envoyé à ${sent.join(', ')}` : 'SMS non envoyé', ...refused].join(' ; ').slice(0, 300)
+    return { status: failed ? 'error' : sent.length ? 'success' : 'skipped', detail }
+  }
   if (!action.url) return { status: 'error', detail: 'Adresse du webhook illisible : le secret du site (NUXT_AUTH_SECRET) a changé. Saisissez-la à nouveau dans le workflow.' }
   // Jamais la machine ni un réseau privé, même par une redirection : l'adresse est saisie dans le back-office.
   const response = await fetchOutside(action.url, {
@@ -247,6 +272,13 @@ export async function parseWorkflow(event: H3Event, body: any): Promise<{ name: 
       if (!text) fail(`${n} : écrivez le message.`)
       const replyTo = String(a.replyTo ?? '').trim()
       return { kind: 'email', to, subject, body: text, ...(replyTo ? { replyTo } : {}) }
+    }
+    if (a?.kind === 'sms') {
+      const to = String(a.to ?? '').trim(), text = String(a.body ?? '').trim()
+      if (!to) fail(`${n} : indiquez au moins un numéro de téléphone.`)
+      if (!text) fail(`${n} : écrivez le texte du SMS.`)
+      if (text.length > 1000) fail(`${n} : le texte d'un SMS fait 1000 caractères au plus (il est coupé à ${SMS.maxSegments} messages à l'envoi).`)
+      return { kind: 'sms', to, body: text }
     }
     if (a?.kind === 'webhook') {
       const url = String(a.url ?? '').trim()

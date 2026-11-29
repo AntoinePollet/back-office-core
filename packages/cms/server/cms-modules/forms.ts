@@ -1,6 +1,8 @@
-import { and, count, eq, lt } from 'drizzle-orm'
+import { and, count, eq, inArray, lt } from 'drizzle-orm'
 import type { H3Event } from 'h3'
 import { CHANNELS, type StoredOrigin, channelOfRow } from '../../shared/attribution'
+import { FORM_FILES, type FormAttachment, allAttachments, attachmentKey, attachmentsOf, cleanFileName } from '../../shared/form-files'
+import { isPlainKey } from '../../shared/media'
 import { type FormDefinition, formDefinitions, formSummary, formatFormValue } from '../../shared/modules'
 import type { CmsModuleDefinition } from '../utils/modules'
 import { conversionForLead } from './google-conversions'
@@ -15,7 +17,7 @@ export const formsModule: CmsModuleDefinition = {
   label: 'Formulaires',
   // Icône « boîte de réception » de Lucide.
   logo: { style: 'stroke', color: 'currentColor', paths: ['M22 12h-6l-2 3h-4l-2-3H2', 'M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z'] },
-  description: 'Formulaires du site (contact, devis…) : chaque message est enregistré, visible dans « Messages reçus », et peut déclencher un workflow.',
+  description: 'Formulaires du site (contact, devis…) : chaque message est enregistré, avec ses pièces jointes s\'il y en a, visible dans « Messages reçus », et peut déclencher un workflow.',
   adminPage: { to: '/admin/forms', label: 'Messages reçus' },
 
   workflowEvents: () => {
@@ -45,6 +47,7 @@ export const formsModule: CmsModuleDefinition = {
           : field.type === 'number' ? 3
           : field.type === 'select' ? (field.options as { value: string }[])[0]!.value
           : field.type === 'date' ? '2026-01-15'
+          : field.type === 'file' ? [{ key: `${FORM_FILES.prefix}exemple/0-exemple.pdf`, name: 'exemple.pdf', type: 'application/pdf', size: 245_000 }]
           : field.format === 'email' ? 'visiteur@example.com'
           : field.type === 'textarea' ? 'Bonjour,\nceci est un message d\'exemple.' : 'Exemple']))
         return formEvent(id, def, 'exemple', values, '', { channel: 'google-ads', source: 'google', medium: 'cpc', campaign: 'printemps', term: 'avocat lyon' })
@@ -66,17 +69,94 @@ function formEvent(id: string, def: FormDefinition, submissionId: string, values
   }
 }
 
-/** Enregistre un message validé, fait le ménage des messages trop anciens et prévient les workflows. */
-export async function storeSubmission(event: H3Event, id: string, def: FormDefinition, values: Record<string, unknown>, from: StoredOrigin | null = null) {
+/** Un fichier reçu avec un message, déjà contrôlé : son nom d'origine, le type reconnu dans le fichier, ses octets. */
+export type ReceivedFile = { name: string; type: string; data: Uint8Array }
+
+/**
+ * Range les pièces jointes d'un message dans le dossier privé du stockage et renvoie, par champ, ce qui s'enregistre
+ * avec le message. Si un fichier ne peut pas être écrit, ceux déjà écrits sont retirés : pas de fichier sans message.
+ */
+export async function storeAttachments(event: H3Event, submissionId: string, files: Record<string, ReceivedFile[]>) {
+  const bucket = useBucket(event)
+  const stored: Record<string, FormAttachment[]> = {}
+  const keys: string[] = []
+  try {
+    for (const [field, list] of Object.entries(files)) {
+      stored[field] = []
+      for (const file of list) {
+        const key = attachmentKey(submissionId, keys.length, file.name, file.type)
+        await bucket.put(key, file.data, { httpMetadata: { contentType: file.type } })
+        keys.push(key)
+        stored[field].push({ key, name: cleanFileName(file.name), type: file.type, size: file.data.length })
+      }
+    }
+    return stored
+  }
+  catch (error) {
+    if (keys.length) await bucket.delete(keys).catch(() => {})
+    throw error
+  }
+}
+
+/** Les clés des pièces jointes de ces messages : seulement celles du dossier privé, bien formées. */
+const attachmentKeys = (rows: { values: unknown }[]) => rows.flatMap(row => allAttachments(row.values)).map(a => a.key).filter(key => isPlainKey(key) && key.startsWith(FORM_FILES.prefix))
+
+/** Retire du stockage les pièces jointes de ces messages. Un fichier déjà absent n'est pas une erreur. */
+export async function deleteAttachments(event: H3Event, rows: { values: unknown }[]) {
+  const keys = attachmentKeys(rows)
+  for (let i = 0; i < keys.length; i += 500) await useBucket(event).delete(keys.slice(i, i + 500))
+}
+
+/** Supprime définitivement un message et ses pièces jointes. Faux s'il n'existe pas. */
+export async function deleteSubmission(event: H3Event, id: string) {
+  const db = useDb(event)
+  const [row] = await db.select().from(schema.formSubmissions).where(eq(schema.formSubmissions.id, id))
+  if (!row) return false
+  // Le message d'abord : un fichier resté sans message ne se voit nulle part, un message sans son fichier, si.
+  await db.delete(schema.formSubmissions).where(eq(schema.formSubmissions.id, id))
+  await deleteAttachments(event, [row]).catch(error => console.error('[cms] formulaires : une pièce jointe n\'a pas pu être retirée du stockage', error))
+  return true
+}
+
+/** Efface les messages arrivés au bout de leur durée de conservation, pièces jointes comprises (deux cents par passage). */
+async function purgeOldSubmissions(event: H3Event) {
+  const db = useDb(event)
+  const { formSubmissions: t } = schema
+  const { retentionDays } = moduleOptions<{ retentionDays: number }>('forms')
+  const expired = await db.select({ id: t.id, values: t.values }).from(t).where(lt(t.createdAt, new Date(Date.now() - retentionDays * 86_400_000))).limit(200)
+  if (!expired.length) return
+  // Une requête D1 porte cent valeurs au plus.
+  for (let i = 0; i < expired.length; i += 50) await db.delete(t).where(inArray(t.id, expired.slice(i, i + 50).map(row => row.id)))
+  await deleteAttachments(event, expired)
+}
+
+/**
+ * Enregistre un message validé, fait le ménage des messages trop anciens et prévient les workflows. `submissionId` :
+ * l'identifiant sous lequel ses pièces jointes ont déjà été rangées (`storeAttachments`).
+ */
+export async function storeSubmission(event: H3Event, id: string, def: FormDefinition, values: Record<string, unknown>, from: StoredOrigin | null = null, submissionId: string = crypto.randomUUID()) {
   const db = useDb(event)
   // Contact venu d'une annonce Google, avec l'accord du visiteur : à signaler à Google Ads (module Google Ads).
   const conversion = await conversionForLead(event, 'message', from)
-  const row = { id: crypto.randomUUID(), form: id, values, origin: from, conversion, read: false, createdAt: new Date() }
+  const row = { id: submissionId, form: id, values, origin: from, conversion, read: false, createdAt: new Date() }
   await db.insert(schema.formSubmissions).values(row)
-  const { retentionDays } = moduleOptions<{ retentionDays: number }>('forms')
-  await db.delete(schema.formSubmissions).where(lt(schema.formSubmissions.createdAt, new Date(Date.now() - retentionDays * 86_400_000)))
+  await purgeOldSubmissions(event).catch(error => console.error('[cms] formulaires : le ménage des anciens messages a échoué', error))
   emitCmsEvents(event, [{ name: 'form.submitted', module: 'forms', ...formEvent(id, def, row.id, values, linkBase(event), from) }])
   return row
+}
+
+/**
+ * La pièce jointe d'un message, pour son téléchargement depuis le back-office. Elle est désignée par son champ et son
+ * rang, jamais par une clé du stockage venue de la requête : on ne lit que ce que le message a enregistré.
+ */
+export async function submissionAttachment(event: H3Event, id: string, field: string, index: number) {
+  const [row] = await useDb(event).select().from(schema.formSubmissions).where(eq(schema.formSubmissions.id, id))
+  const attachment = row ? attachmentsOf((row.values as Record<string, unknown>)[field])[index] : undefined
+  // Le fichier d'un autre message, ou d'un autre dossier du stockage, ne se lit pas par ici.
+  if (!attachment || !isPlainKey(attachment.key) || !attachment.key.startsWith(`${FORM_FILES.prefix}${id}/`)) throw createError({ statusCode: 404, message: 'Pièce jointe introuvable.' })
+  const object = await useBucket(event).get(attachment.key)
+  if (!object) throw createError({ statusCode: 404, message: 'Ce fichier n\'est plus dans le stockage du site.' })
+  return { attachment, object }
 }
 
 /** Les messages reçus sont des données personnelles : seuls l'administrateur et l'éditeur les lisent. */

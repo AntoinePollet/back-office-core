@@ -2,9 +2,13 @@ import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, lte } from 'dr
 import type { H3Event } from 'h3'
 import {
   APPOINTMENTS, type AppointmentPage, type AppointmentService, type AppointmentSettings, type AppointmentView, type BookingInput, type Busy,
-  addDays, appointmentCells, appointmentEmail, appointmentPageHtml, buildIcs, canVisitorCancel, cleanAppointmentSettings, formatAppointment, formatDuration,
+  addDays, appointmentCells, appointmentEmail, appointmentPageHtml, appointmentSms, buildIcs, canVisitorCancel, cleanAppointmentSettings, formatAppointment, formatDuration,
   readAppointmentSettings, slotProblem, slotsByDay, today,
 } from '../../shared/appointments'
+import { isPrivateHost } from '../../shared/health'
+import { NotACalendarError, calendarAddress, icsBusy } from '../../shared/ics'
+import { PrivateAddressError } from '../../shared/outbound'
+import { SmsNumberError } from '../utils/sms'
 import { CHANNELS, type StoredOrigin, channelOfRow, originToMetadata } from '../../shared/attribution'
 import { type CheckoutMetadata, checkoutParams, encodeForm, formatAmount, toMinorUnits } from '../../shared/stripe'
 import type { CmsTheme } from '../../shared/theme'
@@ -12,8 +16,9 @@ import type { CmsModuleDefinition, ModuleWorkflowEvent } from '../utils/modules'
 import { stripeOptions, stripeRequest } from './stripe'
 
 /**
- * Prise de rendez-vous : réglages, réservation, annulation, e-mails, rappels, acompte par Stripe et agenda à
- * abonner. Les règles (créneaux, textes, fichier d'agenda) sont dans `shared/appointments.ts`.
+ * Prise de rendez-vous : réglages, réservation, annulation, e-mails, rappels (e-mail et SMS), acompte par Stripe,
+ * agenda à abonner et agendas externes dont les moments occupés ne sont plus proposés. Les règles (créneaux, textes,
+ * fichier d'agenda) sont dans `shared/appointments.ts` ; la lecture d'un agenda externe dans `shared/ics.ts`.
  */
 
 type Row = typeof schema.appointments.$inferSelect
@@ -24,6 +29,10 @@ const DAY = 86_400_000
 /** Un rendez-vous terminé est effacé au bout de treize mois : ce sont des données personnelles. */
 const RETENTION_DAYS = 400
 const SETTINGS_KEY = 'appointments'
+
+/** Réglages du module (écran « Modules ») qui portent l'adresse d'un agenda externe. Elle vaut mot de passe : elle est enregistrée chiffrée. */
+const CALENDAR_SETTINGS = ['calendarUrl', 'calendarUrl2'] as const
+const CALENDAR_HELP = 'Facultatif. Les moments occupés de cet agenda ne sont plus proposés aux visiteurs ; seuls ses horaires sont lus, jamais ses titres. Google Agenda : paramètres de l\'agenda → « Adresse secrète au format iCal ». Outlook : Paramètres → Calendrier → Calendriers partagés → « Publier un calendrier », lien ICS. Apple : partager l\'agenda en « Calendrier public ».'
 
 const workflowVariables = [
   { key: 'appointment.service', label: 'Prestation' },
@@ -51,6 +60,21 @@ export const appointmentsModule: CmsModuleDefinition = {
   logo: { style: 'stroke', color: 'currentColor', paths: ['M8 2v4', 'M16 2v4', 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', 'M3 10h18', 'm9 16 2 2 4-4'] },
   description: 'Les visiteurs choisissent une prestation et un créneau libre, et reçoivent une confirmation par e-mail avec un fichier d\'agenda. Horaires, prestations et fermetures se règlent dans « Rendez-vous » ; un acompte peut être demandé par Stripe.',
   adminPage: { to: '/admin/appointments', label: 'Rendez-vous' },
+  settings: [
+    { key: CALENDAR_SETTINGS[0], label: 'Agenda externe (adresse iCal)', type: 'secret', placeholder: 'https://calendar.google.com/calendar/ical/…/basic.ics', help: CALENDAR_HELP },
+    { key: CALENDAR_SETTINGS[1], label: 'Second agenda externe (adresse iCal)', type: 'secret', help: 'Facultatif : un agenda personnel en plus de l\'agenda professionnel, par exemple.' },
+  ],
+
+  validateSecrets(secrets) {
+    const errors: Record<string, string> = {}
+    for (const key of CALENDAR_SETTINGS) {
+      if (!secrets[key]) continue
+      const url = calendarAddress(secrets[key])
+      if (!url) errors[key] = 'Agenda externe : collez l\'adresse de l\'agenda au format iCal. Elle commence par https:// ou webcal://.'
+      else if (!import.meta.dev && isPrivateHost(url.hostname)) errors[key] = 'Agenda externe : cette adresse désigne le serveur lui-même ou un réseau privé.'
+    }
+    return errors
+  },
 
   async test(event) {
     const settings = await appointmentSettings(event)
@@ -62,6 +86,19 @@ export const appointmentsModule: CmsModuleDefinition = {
       const stripe = await depositProvider(event)
       if (!stripe) throw new Error('Un acompte est demandé, mais le module Stripe n\'est pas actif et réglé : les rendez-vous sont pris sans acompte.')
       parts.push('Les acomptes sont encaissés par Stripe.')
+    }
+    if (settings.reminderSms && settings.reminderHours > 0) {
+      const sms = await smsStatus(event)
+      if (!sms.configured) throw new Error('Le rappel par SMS est demandé, mais l\'envoi de SMS n\'est pas réglé sur ce site (Modules → Brevo → Expéditeur des SMS) : seul l\'e-mail de rappel part.')
+      parts.push(`Les rappels par SMS partent par ${sms.module!.label}.`)
+    }
+    // Agendas externes : relus à l'instant, pour dire tout de suite si une adresse est mauvaise.
+    const calendars = await refreshCalendars(event)
+    if (calendars) {
+      const failed = calendars.sources.find(s => !s.ok)
+      if (failed) throw new Error(`Agenda externe (${failed.host}) : ${failed.detail}`)
+      const busy = calendars.sources.reduce((n, s) => n + s.busy.length, 0)
+      parts.push(`${calendars.sources.length > 1 ? 'Agendas externes lus' : 'Agenda externe lu'} : ${busy} moment${busy > 1 ? 's' : ''} occupé${busy > 1 ? 's' : ''} dans les ${settings.maxAdvanceDays} prochains jours.`)
     }
     return parts.join(' ')
   },
@@ -166,6 +203,151 @@ export async function renewAppointmentsFeed(event: H3Event, user: Actor) {
   return { feedUrl: await appointmentsFeedUrl(event) }
 }
 
+// ───────────── Agendas externes ─────────────
+
+const CALENDARS_KEY = 'appointments-calendars'
+const CALENDAR = {
+  /** Un agenda plus lourd que cela n'est pas lu. */
+  maxBytes: 4_000_000,
+  timeoutMs: 8000,
+  /** Âge au-delà duquel les agendas sont relus : avant de montrer des créneaux, puis avant d'enregistrer une réservation. */
+  displayMs: 10 * MINUTE,
+  bookingMs: 2 * MINUTE,
+  /** Moments occupés gardés par agenda, au plus. */
+  maxBusy: 4000,
+} as const
+
+/** Ce qu'on retient d'un agenda : jamais son adresse (elle vaut mot de passe) ni ses titres, seulement des moments occupés. */
+type CalendarSource = {
+  /** Empreinte de l'adresse : elle reconnaît l'agenda d'une lecture à l'autre sans que l'adresse soit gardée ici. */
+  id: string
+  host: string
+  /** La dernière lecture a réussi ; sinon `detail` dit pourquoi, et `busy` date de la dernière réussie (`readAt`). */
+  ok: boolean
+  detail: string
+  events: number
+  ignored: number
+  readAt: number | null
+  busy: [number, number][]
+}
+type CalendarState = { checkedAt: number; sources: CalendarSource[] }
+
+async function calendarUrls(event: H3Event) {
+  const settings = await moduleSettings(event, 'appointments')
+  return CALENDAR_SETTINGS.map(key => calendarAddress(settings[key] ?? '')).filter((url): url is URL => !!url)
+}
+
+async function calendarId(url: URL) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url.href)))
+  return [...digest.slice(0, 8)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** Ce qui est retenu correspond-il aux agendas réglés aujourd'hui ? Faux dès qu'une adresse a été ajoutée, changée ou retirée. */
+const sameCalendars = (state: CalendarState | null, ids: string[]): state is CalendarState => !!state && state.sources.map(s => s.id).join() === ids.join()
+
+function calendarState(event: H3Event): Promise<CalendarState | null> {
+  return (event.context._cmsCalendarState ??= useDb(event).select().from(schema.settings).where(eq(schema.settings.key, CALENDARS_KEY))
+    .then(([row]) => {
+      const value = row?.value as CalendarState | null | undefined
+      return value && typeof value.checkedAt === 'number' && Array.isArray(value.sources) ? value : null
+    })) as Promise<CalendarState | null>
+}
+
+/** Le texte d'un agenda. L'adresse est saisie dans le back-office : jamais la machine ni un réseau privé, et pas plus de quelques mégaoctets. */
+async function readCalendarText(url: URL) {
+  const response = await fetchOutside(url, { headers: { 'accept': 'text/calendar, text/plain;q=0.8, */*;q=0.5', 'user-agent': 'backoffice-core' }, signal: AbortSignal.timeout(CALENDAR.timeoutMs) })
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    const why = response.status === 404 || response.status === 410 ? ' : cette adresse n\'existe plus (a-t-elle été renouvelée ?)'
+      : response.status === 401 || response.status === 403 ? ' : cette adresse demande une connexion. Utilisez l\'adresse secrète, ou publique, de l\'agenda' : ''
+    throw new Error(`L'agenda a répondu ${response.status}${why}.`)
+  }
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const decoder = new TextDecoder()
+  let text = '', size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > CALENDAR.maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw new Error(`Agenda trop volumineux (plus de ${CALENDAR.maxBytes / 1_000_000} Mo) : utilisez un agenda réservé au travail, ou archivez les anciens événements.`)
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+  return text + decoder.decode()
+}
+
+function calendarError(error: unknown) {
+  const e = error as Error
+  if (e instanceof PrivateAddressError) return 'L\'adresse désigne un réseau privé : elle n\'est pas lue.'
+  if (e instanceof NotACalendarError) return 'L\'adresse ne renvoie pas un agenda au format iCal (une page de connexion, peut-être) : vérifiez que c\'est bien l\'adresse iCal de l\'agenda.'
+  if (e?.name === 'TimeoutError') return `Pas de réponse après ${CALENDAR.timeoutMs / 1000} secondes.`
+  return (e?.message || 'Lecture impossible.').slice(0, 200)
+}
+
+/**
+ * Relit les agendas externes s'ils datent de plus de `maxAge` (0 : tout de suite), et retient leurs moments occupés
+ * jusqu'à la fin de la période réservable. Un agenda illisible cette fois-ci garde ce qu'on savait de lui : mieux vaut
+ * des créneaux un peu trop prudents que des rendez-vous en double. Null si aucun agenda n'est réglé.
+ */
+export async function refreshCalendars(event: H3Event, maxAge = 0): Promise<CalendarState | null> {
+  const urls = await calendarUrls(event)
+  const previous = await calendarState(event)
+  const db = useDb(event)
+  if (!urls.length) {
+    if (previous) await db.delete(schema.settings).where(eq(schema.settings.key, CALENDARS_KEY))
+    event.context._cmsCalendarState = Promise.resolve(null)
+    return null
+  }
+  const ids = await Promise.all(urls.map(calendarId))
+  const now = Date.now()
+  if (sameCalendars(previous, ids) && now - previous.checkedAt < maxAge) return previous
+  const settings = await appointmentSettings(event)
+  const period = { from: now - DAY, to: now + (settings.maxAdvanceDays + 2) * DAY, timeZone: siteTimeZone(), ownHost: new URL(linkBase(event)).host }
+  const sources = await Promise.all(urls.map(async (url, i): Promise<CalendarSource> => {
+    try {
+      const read = icsBusy(await readCalendarText(url), period)
+      return { id: ids[i]!, host: url.host, ok: true, detail: '', events: read.events, ignored: read.ignored, readAt: now, busy: read.busy.slice(0, CALENDAR.maxBusy).map(b => [b.start, b.end]) }
+    }
+    catch (error) {
+      // Le même agenda, déjà lu : ce qu'on savait de lui reste retenu, même si un autre agenda a été ajouté entre-temps.
+      const before = previous?.sources.find(s => s.id === ids[i])
+      if (before?.ok !== false) console.error(`[cms] rendez-vous : l'agenda externe (${url.host}) n'a pas pu être lu :`, calendarError(error))
+      return { id: ids[i]!, host: url.host, ok: false, detail: calendarError(error), events: before?.events ?? 0, ignored: before?.ignored ?? 0, readAt: before?.readAt ?? null, busy: before?.busy ?? [] }
+    }
+  }))
+  const state: CalendarState = { checkedAt: now, sources }
+  const at = new Date(now)
+  await db.insert(schema.settings).values({ key: CALENDARS_KEY, value: state, updatedAt: at })
+    .onConflictDoUpdate({ target: schema.settings.key, set: { value: state, updatedAt: at } })
+  event.context._cmsCalendarState = Promise.resolve(state)
+  return state
+}
+
+/** Moments occupés des agendas externes qui touchent une période. Une panne ici ne doit pas fermer la prise de rendez-vous. */
+async function calendarBusy(event: H3Event, from: number, to: number, maxAge: number): Promise<Busy[]> {
+  const state = await refreshCalendars(event, maxAge).catch((error) => { console.error('[cms] rendez-vous : agendas externes indisponibles', error); return null })
+  return (state?.sources ?? []).flatMap(s => s.busy).filter(([start, end]) => start < to && end > from).map(([start, end]) => ({ start, end }))
+}
+
+/**
+ * Ce que l'écran « Rendez-vous » dit des agendas externes : d'où ils viennent, s'ils ont pu être lus et quand.
+ * L'écran ne les relit pas à chaque affichage (un agenda en panne le ferait attendre) : seulement s'ils ne l'ont
+ * jamais été, ou si leur adresse vient de changer.
+ */
+export async function describeCalendars(event: H3Event) {
+  const urls = await calendarUrls(event)
+  if (!urls.length) return { checkedAt: null, sources: [] }
+  const stored = await calendarState(event)
+  const state = sameCalendars(stored, await Promise.all(urls.map(calendarId))) ? stored : await refreshCalendars(event).catch(() => null)
+  return {
+    checkedAt: state?.checkedAt ?? null,
+    sources: (state?.sources ?? []).map(s => ({ host: s.host, ok: s.ok, detail: s.detail, events: s.events, ignored: s.ignored, readAt: s.readAt, busy: s.busy.length })),
+  }
+}
+
 // ───────────── Lecture ─────────────
 
 const durationOf = (row: Pick<Row, 'start' | 'end'>) => Math.round((row.end.getTime() - row.start.getTime()) / MINUTE)
@@ -208,6 +390,8 @@ export async function publicAppointments(event: H3Event) {
     location: settings.location,
     maxAdvanceDays: settings.maxAdvanceDays,
     cancelNoticeHours: settings.cancelNoticeHours,
+    /** Un rappel par SMS partira si le visiteur laisse un numéro de portable : la page peut le lui dire. */
+    smsReminder: settings.reminderSms && settings.reminderHours > 0 && (await smsStatus(event)).configured,
     today: today(siteTimeZone()),
   }
 }
@@ -220,7 +404,8 @@ export async function publicSlots(event: H3Event, serviceId: string, from: strin
   const timeZone = siteTimeZone()
   const first = /^\d{4}-\d{2}-\d{2}$/.test(from) && from >= today(timeZone) ? from : today(timeZone)
   const start = Date.parse(`${first}T00:00:00Z`) - DAY
-  const busy = await busyBetween(event, start, start + (days + 2) * DAY)
+  const end = start + (days + 2) * DAY
+  const busy = [...await busyBetween(event, start, end), ...await calendarBusy(event, start, end, CALENDAR.displayMs)]
   return { service: service.id, timeZone, days: slotsByDay(settings, service, first, days, timeZone, busy) }
 }
 
@@ -245,6 +430,22 @@ async function notifyVisitor(event: H3Event, row: Row, kind: Parameters<typeof a
   }
   catch (error) {
     console.error('[cms] rendez-vous : l\'e-mail au visiteur n\'est pas parti', error)
+    return false
+  }
+}
+
+/**
+ * Le rappel par SMS, au numéro laissé à la réservation. Rien ne part sans numéro, vers un fixe, ou sans envoi de SMS
+ * réglé ; un refus du service est noté dans les journaux et n'empêche rien d'autre.
+ */
+async function remindBySms(event: H3Event, row: Row) {
+  try {
+    if (!row.phone || !(await smsStatus(event)).configured) return false
+    await sendSms(event, { to: row.phone, text: appointmentSms(viewOf(row), { siteName: cmsConfig.site.name, timeZone: siteTimeZone() }) })
+    return true
+  }
+  catch (error) {
+    if (!(error instanceof SmsNumberError)) console.error('[cms] rendez-vous : le rappel par SMS n\'est pas parti', error)
     return false
   }
 }
@@ -325,6 +526,9 @@ export async function bookAppointment(event: H3Event, request: BookRequest): Pro
     if (busy.some(b => start < b.end + gap && end + gap > b.start)) throw createError({ statusCode: 409, message: 'Un autre rendez-vous occupe déjà ce moment.' })
   }
   else {
+    // Les agendas externes ne retiennent que le visiteur : le professionnel connaît le sien, et y note souvent
+    // lui-même le rendez-vous qu'il vient saisir ici. Relus s'ils datent : c'est la dernière vérification.
+    busy.push(...await calendarBusy(event, start - DAY, end + DAY, CALENDAR.bookingMs))
     const problem = slotProblem(settings, service, start, siteTimeZone(), busy, now)
     if (problem) throw createError({ statusCode: /vient d'être pris/.test(problem) ? 409 : 422, message: problem })
   }
@@ -496,7 +700,7 @@ export async function runAppointmentTasks(event: H3Event, now = Date.now()) {
   const { appointments: t } = schema
   const released = await releaseExpiredHolds(event, now)
   const settings = await appointmentSettings(event)
-  let reminded = 0
+  let reminded = 0, texted = 0
   if (settings.reminderHours > 0) {
     const due = await db.select().from(t)
       .where(and(eq(t.status, 'confirmed'), isNull(t.reminderSentAt), gt(t.start, new Date(now)), lte(t.start, new Date(now + settings.reminderHours * HOUR)))).orderBy(asc(t.start)).limit(20)
@@ -504,11 +708,15 @@ export async function runAppointmentTasks(event: H3Event, now = Date.now()) {
       // Réservé à l'intérieur du délai de rappel : la confirmation vient de partir, un rappel n'apporterait rien.
       const wanted = row.start.getTime() - row.createdAt.getTime() > settings.reminderHours * HOUR
       const [mine] = await db.update(t).set({ reminderSentAt: new Date(now) }).where(and(eq(t.id, row.id), isNull(t.reminderSentAt))).returning({ id: t.id })
-      if (mine && wanted && await notifyVisitor(event, row, 'reminder')) reminded++
+      if (!mine || !wanted) continue
+      if (await notifyVisitor(event, row, 'reminder')) reminded++
+      if (settings.reminderSms && await remindBySms(event, row)) texted++
     }
   }
+  // Agendas externes : relus ici pour que l'affichage des créneaux n'ait pas à les attendre.
+  await refreshCalendars(event, CALENDAR.displayMs).catch(error => console.error('[cms] rendez-vous : les agendas externes n\'ont pas pu être relus', error))
   const erased = await db.delete(t).where(lt(t.end, new Date(now - RETENTION_DAYS * DAY))).returning({ id: t.id })
-  return { released, reminded, erased: erased.length }
+  return { released, reminded, texted, erased: erased.length }
 }
 
 // ───────────── Back-office ─────────────
@@ -547,7 +755,7 @@ export async function describeAppointments(event: H3Event) {
   const { appointments: t } = schema
   await releaseExpiredHolds(event)
   const now = new Date()
-  const [upcoming, past, settings, mail, stripe, feedUrl] = await Promise.all([
+  const [upcoming, past, settings, mail, stripe, feedUrl, sms, calendars] = await Promise.all([
     db.select().from(t).where(and(inArray(t.status, ['pending', 'confirmed']), gt(t.end, now))).orderBy(asc(t.start)).limit(APPOINTMENTS.listMax),
     // Passés ou annulés, du plus récent au plus ancien.
     db.select().from(t).where(and(lte(t.end, now))).orderBy(desc(t.start)).limit(APPOINTMENTS.listMax),
@@ -555,6 +763,8 @@ export async function describeAppointments(event: H3Event) {
     mailStatus(event),
     depositProvider(event),
     appointmentsFeedUrl(event),
+    smsStatus(event),
+    describeCalendars(event),
   ])
   const cancelled = await db.select().from(t).where(and(eq(t.status, 'cancelled'), gt(t.end, now))).orderBy(desc(t.cancelledAt)).limit(100)
   return {
@@ -568,6 +778,10 @@ export async function describeAppointments(event: H3Event) {
     /** Stripe est prêt à encaisser un acompte ; sinon les acomptes réglés sont ignorés. */
     deposit: { available: !!stripe, currency: stripe?.currency ?? null },
     feedUrl,
+    /** Un envoi de SMS est réglé : sans lui, le rappel par SMS ne part pas. */
+    sms,
+    /** Agendas externes dont les moments occupés ne sont plus proposés, et l'état de leur dernière lecture. */
+    calendars,
     max: APPOINTMENTS.listMax,
   }
 }
