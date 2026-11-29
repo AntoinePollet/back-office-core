@@ -72,8 +72,14 @@ export async function retype(el, text) {
   await el.type(text)
 }
 
-/** Attend que ce texte soit affiché quelque part dans la page (notification, titre…). */
-export const says = (page, text) => page.waitForFunction(t => document.body.innerText.includes(t), {}, text)
+/**
+ * Attend que ce texte soit affiché quelque part dans la page (notification, titre…).
+ *
+ * `document.body?.` : pendant qu'une page se recharge, le document n'a pas encore de corps. Sans ce point
+ * d'interrogation, une vérification tombée à cet instant plantait dans la page, n'était plus jamais refaite, et
+ * l'attente allait jusqu'à son délai alors que le texte s'affichait bien (page 404 d'une navigation interne).
+ */
+export const says = (page, text) => page.waitForFunction(t => document.body?.innerText.includes(t), {}, text)
   .catch(() => { throw new Error(`texte attendu, jamais affiché : « ${text} »`) })
 
 /** Appel HTTP fait depuis la page, donc avec sa session. */
