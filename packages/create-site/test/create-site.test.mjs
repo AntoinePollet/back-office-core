@@ -95,6 +95,20 @@ test('projet généré : plus aucun marqueur, fichiers valides', () => {
   rmSync(dir, { recursive: true })
 })
 
+test('projet généré : page des actualités référencée, thème clair par défaut', () => {
+  const dir = join(temp(), 'atelier')
+  generate(answers(dir))
+  const read = file => readFileSync(join(dir, file), 'utf8')
+  // Sans contenu déclaré à cette adresse, la page serait absente du plan du site et sans adresse canonique.
+  assert.match(read('cms.config.ts'), /articlesPage: singleton\(\{[^}]*path: '\/actualites',[^}]*seo: true/)
+  const list = read('app/pages/actualites/index.vue')
+  assert.match(list, /useSingleton\('articlesPage'\)/)
+  assert.match(list, /useCmsSeo\(page\)/)
+  // daisyUI sans option suit le mode sombre de l'appareil.
+  assert.match(read('app/assets/css/site.css'), /@plugin "daisyui" \{\s*themes: light --default;\s*\}/)
+  rmSync(dir, { recursive: true })
+})
+
 test('projet généré pour un serveur Node : Docker à la place de wrangler', () => {
   const dir = join(temp(), 'atelier')
   const files = generate(answers(dir, { hosting: 'node' }))

@@ -2,14 +2,18 @@
 // Liste des actualités publiées, dans l'ordre réglé dans cms.config.ts (les plus récentes d'abord).
 const { siteName } = useAppConfig()
 const { data: articles } = await useCollection('articles')
+const { data: page } = await useSingleton('articlesPage')
+// Titre tant que « Page Actualités » n'est pas publiée dans le back-office ; ensuite, son onglet Référencement décide.
 useSeoMeta({ title: `Actualités — ${siteName}` })
+useCmsSeo(page)
 
 const formatDate = (date: string) => new Date(date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
 </script>
 
 <template>
   <div class="space-y-6">
-    <h1 class="text-4xl font-bold">Actualités</h1>
+    <h1 class="text-4xl font-bold">{{ page?.title ?? 'Actualités' }}</h1>
+    <p v-if="page?.intro" class="text-lg opacity-70">{{ page.intro }}</p>
     <p v-if="!articles?.length" class="opacity-70">Aucune actualité publiée pour le moment.</p>
     <div class="space-y-4">
       <NuxtLink v-for="article in articles" :key="article.id" :to="article.path ?? '/actualites'" class="card card-side card-border bg-base-100 hover:bg-base-200">

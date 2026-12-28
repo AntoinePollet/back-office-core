@@ -42,6 +42,20 @@ export default defineCms({
       },
     }),
 
+    // Page qui liste les actualités : son titre, son introduction et son référencement. Toute page du site a ainsi son
+    // contenu avec un `path` : c'est ce qui la place dans le plan du site et lui donne une adresse canonique.
+    articlesPage: singleton({
+      label: 'Page Actualités',
+      icon: 'newspaper',
+      path: '/actualites',
+      breadcrumb: 'Actualités',
+      seo: true,
+      fields: {
+        title: f.text({ label: 'Titre', required: true, max: 80 }),
+        intro: f.textarea({ label: 'Introduction', max: 300 }),
+      },
+    }),
+
     // Coordonnées affichées dans le pied de page. Sans brouillon : un enregistrement est aussitôt en ligne.
     settings: singleton({
       label: 'Réglages du site',
