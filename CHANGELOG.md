@@ -31,9 +31,20 @@ continuent de marcher ; `X.0.0` demande d'adapter les sites.
 - **Rendez-vous : rappel par SMS** (case « Rappeler aussi par SMS » des réglages), au numéro de portable laissé à la
   réservation. `useCmsAppointments().info.value?.smsReminder` permet à la page de l'annoncer.
 
+### Correctifs
+
+- **Nouveaux sites : la page des actualités est référencée.** Dans le modèle de `create-site`, `/actualites` n'avait ni
+  description, ni adresse canonique, et manquait au plan du site. Elle a maintenant son contenu (« Page Actualités »),
+  avec un titre, une introduction et un onglet Référencement. Les pages sans contenu publié annoncent aussi leur langue.
+- **Nouveaux sites : thème clair par défaut.** Le modèle laissait daisyUI passer le site en sombre sur un appareil en
+  mode sombre, sans que personne ne l'ait choisi.
+
 ### À faire dans votre site
 
-- Rien n'est demandé : sans champ `f.file()`, sans expéditeur de SMS et sans adresse d'agenda, tout fonctionne comme
+- Facultatif, pour un site déjà créé : reprendre ces deux correctifs du modèle. Dans `app/assets/css/site.css`,
+  `@plugin "daisyui" { themes: light --default; }` ; pour la page des actualités, déclarer un `singleton` avec
+  `path: '/actualites'` et `seo: true`, le lire avec `useSingleton` et le passer à `useCmsSeo`.
+- Rien d'autre n'est demandé : sans champ `f.file()`, sans expéditeur de SMS et sans adresse d'agenda, tout fonctionne comme
   avant. Aucune migration de base.
 - Si le site range lui-même des fichiers dans le stockage de la médiathèque : le dossier `_formulaires/` est désormais
   réservé aux pièces jointes, et `/media/_formulaires/…` répond « introuvable », comme `/media/_sauvegardes/…`.

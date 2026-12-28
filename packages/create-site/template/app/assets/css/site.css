@@ -1,6 +1,10 @@
 /* Styles du site public. daisyUI fournit les composants ; le thème vient de l'écran Apparence du back-office. */
 @import "tailwindcss";
-@plugin "daisyui";
+/* Thème clair, quel que soit le réglage de l'appareil du visiteur. Sans cette option, daisyUI passe le site en sombre
+   sur un appareil en mode sombre. Pour l'autoriser : `themes: light --default, dark --prefersdark;`. */
+@plugin "daisyui" {
+  themes: light --default;
+}
 
 /* Texte mis en forme saisi dans le back-office : Tailwind remet à zéro les titres et les listes, on leur redonne une apparence. */
 .rich-text > * + * { margin-top: 0.75em; }
